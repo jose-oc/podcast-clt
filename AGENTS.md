@@ -21,7 +21,8 @@ requirement.
 ```bash
 git clone https://github.com/jose-oc/podcast-clt.git
 cd podcast-clt
-uv run podcast-ctl --help   # uv resolves and installs everything on first run
+mise install                # installs pinned Python and uv from .mise.toml / mise.lock
+uv run --locked podcast-ctl --help
 ```
 
 - Optional fully-local Whisper tier: `uv sync --extra whisper`

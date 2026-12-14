@@ -60,6 +60,9 @@ dev = [
     "mypy>=1.10.0",
 ]
 
+[tool.uv]
+exclude-newer = "1 week"
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]

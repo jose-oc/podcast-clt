@@ -33,8 +33,11 @@ Using [`uv`](https://github.com/astral-sh/uv) (recommended):
 git clone https://github.com/jose-oc/podcast-ctl.git
 cd podcast-ctl
 
+# Install pinned Python and uv (optional, if using mise)
+mise install
+
 # Run directly with uv
-uv run podcast-ctl --help
+uv run --locked podcast-ctl --help
 ```
 
 Or install in editable mode:
@@ -51,7 +54,7 @@ it ships as an optional extra:
 
 ```bash
 # From a source checkout
-uv sync --extra whisper
+uv sync --locked --extra whisper
 
 # Or as a package
 pip install 'podcast-ctl[whisper]'
@@ -110,7 +113,7 @@ podcast-ctl kb build
 ### 5. (Optional) Add Semantic Search
 Install the local embedding backend once, then vectorize the index — everything runs on your machine, no API keys:
 ```bash
-uv sync --extra embeddings
+uv sync --locked --extra embeddings
 podcast-ctl kb embed
 ```
 
@@ -156,18 +159,18 @@ For deep dives into the system design, fallback logic, and database schemas, che
 
 ```bash
 # Install everything (all extras + dev tools)
-uv sync --all-extras --all-groups
+uv sync --locked --all-extras --all-groups
 
 # Unit tests
-uv run pytest -m "not integration"
+uv run --locked pytest -m "not integration"
 
 # Integration tests (hit real feeds, iTunes Search and YouTube;
 # they skip on transient network errors and YouTube datacenter-IP blocks)
-uv run pytest -m integration
+uv run --locked pytest -m integration
 
 # Lint & type check (also enforced in CI)
-uv run ruff check .
-uv run mypy
+uv run --locked ruff check .
+uv run --locked mypy
 ```
 
 ---
