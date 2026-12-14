@@ -11,6 +11,7 @@ import httpx
 import pytest
 import respx
 
+from podcast_ctl import DEFAULT_USER_AGENT
 from podcast_ctl.engines import (
     BaseTranscriptionEngine,
     CloudTranscriptionEngine,
@@ -386,6 +387,20 @@ class TestWhisperEngine:
             assert result.segments[0].text == "Local Whisper segment 1"
             assert result.segments[0].confidence == 0.96
 
+    @respx.mock
+    @pytest.mark.asyncio
+    async def test_whisper_download_audio_sends_user_agent(self, tmp_path: Path) -> None:
+        url = "https://www.ivoox.com/test-episode_feed_1.mp3"
+        route = respx.get(url).mock(return_value=httpx.Response(200, content=b"FAKE_MP3_BYTES"))
+
+        engine = WhisperTranscriptionEngine()
+        target = tmp_path / "audio.mp3"
+        await engine._download_audio(url, target)
+
+        assert route.called
+        assert route.calls.last.request.headers["user-agent"] == DEFAULT_USER_AGENT
+        assert target.read_bytes() == b"FAKE_MP3_BYTES"
+
 
 # =============================================================================
 # 6. CloudTranscriptionEngine Unit Tests
@@ -408,6 +423,20 @@ class TestCloudEngine:
         assert engine_openai.api_key == "sk-openai-key-456"
         assert urlparse(engine_openai.endpoint_url).hostname == "api.openai.com"
         assert engine_openai.default_model == "whisper-1"
+
+    @respx.mock
+    @pytest.mark.asyncio
+    async def test_cloud_download_audio_sends_user_agent(self, tmp_path: Path) -> None:
+        url = "https://www.ivoox.com/test-episode_feed_1.mp3"
+        route = respx.get(url).mock(return_value=httpx.Response(200, content=b"FAKE_MP3_BYTES"))
+
+        engine = CloudTranscriptionEngine(provider="groq", api_key="test_key")
+        target = tmp_path / "audio.mp3"
+        await engine._download_audio(url, target)
+
+        assert route.called
+        assert route.calls.last.request.headers["user-agent"] == DEFAULT_USER_AGENT
+        assert target.read_bytes() == b"FAKE_MP3_BYTES"
 
     @respx.mock
     @pytest.mark.asyncio

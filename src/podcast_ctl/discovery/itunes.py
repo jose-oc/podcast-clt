@@ -8,11 +8,12 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from podcast_ctl import DEFAULT_USER_AGENT
+
 logger = logging.getLogger(__name__)
 
 ITUNES_SEARCH_URL = "https://itunes.apple.com/search"
 ITUNES_LOOKUP_URL = "https://itunes.apple.com/lookup"
-DEFAULT_USER_AGENT = "podcast-ctl/0.6.0"
 
 
 class PodcastSearchResult(BaseModel):

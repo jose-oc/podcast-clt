@@ -18,6 +18,7 @@ from typing import Any
 
 import httpx
 
+from podcast_ctl import DEFAULT_USER_AGENT
 from podcast_ctl.engines.base import (
     BaseTranscriptionEngine,
     EngineUnavailableError,
@@ -112,7 +113,11 @@ class WhisperTranscriptionEngine(BaseTranscriptionEngine):
 
     async def _download_audio(self, url: str, target_path: Path) -> None:
         """Stream download audio enclosure to a local file."""
-        async with httpx.AsyncClient(timeout=self.download_timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(
+            timeout=self.download_timeout,
+            follow_redirects=True,
+            headers={"User-Agent": DEFAULT_USER_AGENT},
+        ) as client:
             async with client.stream("GET", url) as response:
                 response.raise_for_status()
                 with open(target_path, "wb") as f:  # noqa: ASYNC230 - streamed download; sync file write kept simple

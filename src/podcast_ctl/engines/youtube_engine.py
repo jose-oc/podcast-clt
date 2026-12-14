@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 
+from podcast_ctl import DEFAULT_USER_AGENT
 from podcast_ctl.engines.base import (
     BaseTranscriptionEngine,
     EngineRateLimitedError,
@@ -255,7 +256,11 @@ class YouTubeTranscriptionEngine(BaseTranscriptionEngine):
         if not target_sub_url:
             raise TranscriptNotFoundError(f"yt-dlp found no subtitles for YouTube video {video_id}.")
 
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(
+            timeout=30.0,
+            follow_redirects=True,
+            headers={"User-Agent": DEFAULT_USER_AGENT},
+        ) as client:
             resp = await client.get(target_sub_url)
             resp.raise_for_status()
             sub_content = resp.text
