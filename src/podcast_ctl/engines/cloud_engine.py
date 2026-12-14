@@ -255,7 +255,10 @@ class CloudTranscriptionEngine(BaseTranscriptionEngine):
             if client is not None:
                 return await _send_request(client)
             else:
-                async with httpx.AsyncClient(timeout=self.timeout) as http_client:
+                async with httpx.AsyncClient(
+                    timeout=self.timeout,
+                    headers={"User-Agent": DEFAULT_USER_AGENT},
+                ) as http_client:
                     return await _send_request(http_client)
 
         finally:
