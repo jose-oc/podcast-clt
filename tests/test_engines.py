@@ -300,6 +300,27 @@ class TestRSSTranscriptionEngine:
         with pytest.raises(TranscriptNotFoundError, match="No RSS transcripts available"):
             await engine.transcribe(ep_no_transcripts)
 
+    @respx.mock
+    @pytest.mark.asyncio
+    async def test_rss_engine_sends_user_agent(self) -> None:
+        url = "https://example.com/transcript.vtt"
+        route = respx.get(url).mock(
+            return_value=httpx.Response(200, text="WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello RSS\n")
+        )
+        ep = EpisodeMetadata(
+            show_title="Test",
+            episode_title="UA Check",
+            episode_id="ep-ua",
+            rss_transcripts=[{"url": url, "type": "text/vtt"}],
+        )
+
+        engine = RSSTranscriptionEngine()
+        result = await engine.transcribe(ep)
+
+        assert route.called
+        assert route.calls.last.request.headers["user-agent"] == DEFAULT_USER_AGENT
+        assert result.segments[0].text == "Hello RSS"
+
 
 # =============================================================================
 # 4. YouTubeTranscriptionEngine Unit Tests
@@ -348,6 +369,27 @@ class TestYouTubeEngine:
         engine = YouTubeTranscriptionEngine()
         with pytest.raises(TranscriptNotFoundError, match="No YouTube video ID"):
             await engine.transcribe(episode)
+
+    @respx.mock
+    @pytest.mark.asyncio
+    async def test_youtube_ytdlp_subtitle_fetch_sends_user_agent(self) -> None:
+        sub_url = "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&fmt=vtt"
+        route = respx.get(sub_url).mock(
+            return_value=httpx.Response(200, text="WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello YouTube\n")
+        )
+        fake_info = {
+            "subtitles": {"en": [{"url": sub_url, "ext": "vtt"}]},
+            "automatic_captions": {},
+        }
+
+        engine = YouTubeTranscriptionEngine()
+        with patch("yt_dlp.YoutubeDL") as mock_ydl_cls:
+            mock_ydl_cls.return_value.__enter__.return_value.extract_info.return_value = fake_info
+            segments = await engine._fetch_via_ytdlp("dQw4w9WgXcQ", languages=["en"])
+
+        assert route.called
+        assert route.calls.last.request.headers["user-agent"] == DEFAULT_USER_AGENT
+        assert segments[0].text == "Hello YouTube"
 
 
 # =============================================================================
