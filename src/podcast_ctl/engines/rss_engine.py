@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from podcast_ctl import DEFAULT_USER_AGENT
 from podcast_ctl.engines.base import (
     BaseTranscriptionEngine,
     TranscriptionEngineError,
@@ -442,5 +443,9 @@ class RSSTranscriptionEngine(BaseTranscriptionEngine):
         if client is not None:
             return await _download_and_parse(client)
         else:
-            async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=True) as http_client:
+            async with httpx.AsyncClient(
+                timeout=self.timeout,
+                follow_redirects=True,
+                headers={"User-Agent": DEFAULT_USER_AGENT},
+            ) as http_client:
                 return await _download_and_parse(http_client)
