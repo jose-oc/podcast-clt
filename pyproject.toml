@@ -27,6 +27,8 @@ dependencies = [
 #   pip install 'podcast-ctl[whisper]'
 whisper = [
     "faster-whisper>=1.0.0",
+    # faster-whisper 1.2.1 uses the metadata_errors argument removed in PyAV 19.
+    "av>=18.1.1,<19",
 ]
 # Phase 2c (local embeddings) pulls in torch via sentence-transformers, which
 # is large. Install only if you want vector/hybrid KB search:
@@ -59,6 +61,9 @@ dev = [
     "ruff>=0.6.0",
     "mypy>=1.10.0",
 ]
+
+[tool.uv]
+exclude-newer = "1 week"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
