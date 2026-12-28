@@ -255,9 +255,44 @@ def transcribe_command(
         str,
         typer.Option(
             "--model-size",
-            help="Whisper model size: 'tiny', 'base', 'small', 'medium', 'large-v3'",
+            help="Whisper model size: 'tiny', 'base', 'small', 'medium', 'large-v3-turbo', 'large-v3'",
         ),
     ] = "base",
+    diarize: Annotated[
+        bool,
+        typer.Option(
+            "--diarize",
+            help="Enable local speaker diarization with pyannote (requires '--extra diarization' and HF_TOKEN)",
+        ),
+    ] = False,
+    min_speakers: Annotated[
+        int | None,
+        typer.Option(
+            "--min-speakers",
+            help="Minimum expected speakers when using --diarize",
+        ),
+    ] = None,
+    max_speakers: Annotated[
+        int | None,
+        typer.Option(
+            "--max-speakers",
+            help="Maximum expected speakers when using --diarize",
+        ),
+    ] = None,
+    diarize_model: Annotated[
+        str,
+        typer.Option(
+            "--diarize-model",
+            help="Hugging Face pyannote diarization model id when using --diarize",
+        ),
+    ] = "pyannote/speaker-diarization-community-1",
+    initial_prompt: Annotated[
+        str | None,
+        typer.Option(
+            "--initial-prompt",
+            help="Optional context/glossary prompt for Whisper (proper nouns, brand names, jargon)",
+        ),
+    ] = None,
     format: Annotated[
         str,
         typer.Option(
@@ -313,6 +348,16 @@ def transcribe_command(
       podcast-ctl transcribe https://youtu.be/<video_id>
       podcast-ctl transcribe ./episode.mp3 --engine whisper --model-size small
     """
+    if min_speakers is not None and min_speakers < 1:
+        console.error("--min-speakers must be at least 1.")
+        raise typer.Exit(code=2)
+    if max_speakers is not None and max_speakers < 1:
+        console.error("--max-speakers must be at least 1.")
+        raise typer.Exit(code=2)
+    if min_speakers is not None and max_speakers is not None and min_speakers > max_speakers:
+        console.error("--min-speakers must be less than or equal to --max-speakers.")
+        raise typer.Exit(code=2)
+
     # 1. Resolve input source
     with console.status_spinner(f"Resolving input source '[bold white]{input_source}[/bold white]'..."):
         resolved = resolve_input(input_source)
@@ -439,6 +484,11 @@ def transcribe_command(
                         model_size=model_size,
                         keep_audio=keep_audio,
                         youtube_delay=youtube_delay,
+                        diarize=diarize,
+                        min_speakers=min_speakers,
+                        max_speakers=max_speakers,
+                        diarize_model=diarize_model,
+                        initial_prompt=initial_prompt,
                     )
                 )
 
