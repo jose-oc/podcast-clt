@@ -111,7 +111,7 @@ podcast-ctl transcribe <input_source> [OPTIONS]
 * `--latest`, `-l` *(int, default: 1)*: Transcribe latest N episodes (ignored when `--all`, `--episode` or any multi-select option is specified).
 * `--all`, `-a` *(bool, default: False)*: Transcribe all available episodes in the feed.
 * `--engine` *(string, default: "auto")*: Transcription engine strategy (`auto`, `rss`, `youtube`, `whisper`, `groq`, `openai`).
-* `--model-size` *(string, default: "base")*: Faster-Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`).
+* `--model-size` *(string, default: "base")*: Faster-Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3-turbo`, `large-v3`).
 * `--format`, `-f` *(string, default: "both")*: Output formats:
   * `both`: Markdown (`.md`) and Prose (`.txt`)
   * `all`: Markdown (`.md`), Prose (`.txt`), SRT (`.srt`), VTT (`.vtt`), JSON (`.json`)
@@ -122,6 +122,13 @@ podcast-ctl transcribe <input_source> [OPTIONS]
 * `--force` *(bool, default: False)*: Force re-transcription bypassing SQLite cache.
 * `--keep-audio` *(bool, default: False)*: Preserve downloaded audio files in the cache.
 * `--youtube-delay` *(float, default: 2.0)*: Base seconds to wait between YouTube subtitle requests, randomized +/-50% (so 2.0 waits 1-3s). Set to `0` to disable pacing.
+* `--diarize` *(bool, default: False)*: Label each segment with a local speaker (`SPEAKER_00`, ...) using pyannote.audio. Needs the `diarization` extra, `ffmpeg` and `HF_TOKEN`; see [Speaker diarization](#speaker-diarization).
+* `--min-speakers` *(int, default: None)*: Lower bound on the expected number of speakers with `--diarize`. Requires `--diarize`.
+* `--max-speakers` *(int, default: None)*: Upper bound on the expected number of speakers with `--diarize`. Requires `--diarize`.
+* `--diarize-model` *(string, default: "pyannote/speaker-diarization-community-1")*: Hugging Face pyannote pipeline used by `--diarize`.
+* `--initial-prompt` *(string, default: None)*: Context/glossary handed to Whisper as its initial prompt (proper nouns, brand names, jargon).
+
+**Speaker diarization.** `--diarize` runs pyannote locally on the 16 kHz WAV the Whisper tier already produces, assigns the dominant speaker to every word, and regroups the transcript by speaker. Because it lives inside the Whisper tier, `--engine whisper` is the only way to guarantee it: with `--engine auto` an RSS or YouTube transcript can serve the episode first, and the run finishes without speaker labels (the CLI prints a warning when that happens). Its prerequisites are checked before the batch starts, so a missing extra, `ffmpeg` or token fails immediately instead of after the transcription: the `diarization` extra, `ffmpeg` on `PATH`, and `HF_TOKEN` (or `HUGGINGFACE_TOKEN` / `HUGGING_FACE_HUB_TOKEN`) for a Hugging Face account that has accepted the model terms. Labels are anonymous (`SPEAKER_00`, ...). Cached transcripts keep the labels they were transcribed with, so re-run with `--force` to diarize an episode that is already cached. Markdown, prose, SRT and VTT exports carry the speaker, and `kb build` keeps speaker turns as `**Speaker** (mm:ss)`.
 
 **YouTube rate limiting.** YouTube throttles IPs that fetch many captions in a row (HTTP 429 / IP-blocked errors), so the `youtube` engine paces itself with `--youtube-delay` and, on the first 429, is disabled for the rest of the batch instead of being retried episode by episode (which is what prolongs the block). The remaining episodes fall back to the other engines (e.g. local whisper), the batch summary reports the disabled engine, and re-running later resumes where it stopped because completed episodes are cached. Disablements and pacing waits are recorded in the [log file](#logging).
 
@@ -154,6 +161,9 @@ podcast-ctl transcribe "Marketing Online" --match "SEO" --pick
 
 # Transcribe a local audio recording directly
 podcast-ctl transcribe ./meeting.m4a -o ./notes -f markdown
+
+# Transcribe a two-speaker interview with local speaker labels
+podcast-ctl transcribe ./interview.m4a --engine whisper --diarize --min-speakers 2 --max-speakers 2
 
 # Transcribe a YouTube video
 podcast-ctl transcribe "https://www.youtube.com/watch?v=dQw4w9WgXcQ"

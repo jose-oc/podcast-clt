@@ -63,6 +63,38 @@ pip install 'podcast-ctl[whisper]'
 Without the extra, the CLI works normally and simply skips the Whisper tier
 in the automatic fallback chain.
 
+### Optional: local speaker diarization
+
+`--diarize` labels each transcript segment with a speaker (`SPEAKER_00`,
+`SPEAKER_01`, ...) using [pyannote.audio](https://github.com/pyannote/pyannote-audio)
+run locally. It needs the Whisper extra plus the diarization extra, `ffmpeg` on
+`PATH`, and a free Hugging Face account that has accepted the model terms:
+
+```bash
+# From a source checkout (pulls torch, torchaudio and the pyannote stack)
+uv sync --locked --extra whisper --extra diarization
+
+# Or as a package
+pip install 'podcast-ctl[whisper,diarization]'
+```
+
+```bash
+# Accept the terms of pyannote/speaker-diarization-community-1 once on huggingface.co,
+# then export a read token (or put it in mise.local.toml):
+export HF_TOKEN=hf_...
+
+podcast-ctl transcribe ./interview.m4a --engine whisper --diarize
+podcast-ctl transcribe ./panel.m4a --engine whisper --diarize --min-speakers 2 --max-speakers 5
+```
+
+Diarization only runs on the local Whisper tier, so `--engine whisper` is the
+way to guarantee it: with `--engine auto` an RSS or YouTube transcript can
+serve the episode first and you get no speaker labels (the CLI warns when that
+happens). Cached transcripts keep the labels they were transcribed with, so use
+`--force` to diarize an episode that is already cached. Markdown, prose and
+subtitle exports all carry the speaker, and the knowledge base keeps speaker
+turns intact for citations.
+
 ---
 
 ## Quickstart
