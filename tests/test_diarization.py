@@ -1,0 +1,237 @@
+"""Unit tests for optional local speaker diarization helpers and Whisper wiring."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from podcast_ctl.engines.base import EngineUnavailableError
+from podcast_ctl.engines.diarization import (
+    SpeakerTurn,
+    TimedWord,
+    _extract_turns,
+    assign_speakers_to_segments,
+    assign_speakers_to_words,
+    diarization_unavailable_reason,
+    resolve_hf_token,
+)
+from podcast_ctl.engines.whisper_engine import WhisperTranscriptionEngine
+from podcast_ctl.models.transcript import EpisodeMetadata, TranscriptSegment
+
+
+class TestSpeakerAssignment:
+    def test_assign_by_maximum_overlap(self) -> None:
+        segments = [
+            TranscriptSegment(start=0.0, end=2.0, text="Hola"),
+            TranscriptSegment(start=2.0, end=6.0, text="Muy bien"),
+            TranscriptSegment(start=6.0, end=9.0, text="Exacto"),
+        ]
+        turns = [
+            SpeakerTurn(start=0.0, end=2.5, speaker="SPEAKER_00"),
+            SpeakerTurn(start=2.5, end=7.0, speaker="SPEAKER_01"),
+            SpeakerTurn(start=7.0, end=10.0, speaker="SPEAKER_02"),
+        ]
+
+        out = assign_speakers_to_segments(segments, turns)
+        assert [s.speaker for s in out] == ["SPEAKER_00", "SPEAKER_01", "SPEAKER_02"]
+
+    def test_fallback_to_nearest_turn_within_gap(self) -> None:
+        segments = [
+            TranscriptSegment(start=5.2, end=5.4, text="Sí"),
+            TranscriptSegment(start=20.0, end=21.0, text="Lejos"),
+        ]
+        turns = [SpeakerTurn(start=0.0, end=5.0, speaker="SPEAKER_01")]
+
+        out = assign_speakers_to_segments(segments, turns, nearest_max_gap=1.0)
+        assert out[0].speaker == "SPEAKER_01"
+        assert out[1].speaker is None
+
+    def test_empty_turns_preserves_segments(self) -> None:
+        segments = [TranscriptSegment(start=0.0, end=2.0, text="Hola", speaker=None)]
+        out = assign_speakers_to_segments(segments, [])
+        assert out == segments
+
+    def test_assign_words_splits_rapid_exchange(self) -> None:
+        words = [
+            TimedWord(start=0.1, end=0.5, word=" Valentí,"),
+            TimedWord(start=0.5, end=0.8, word=" ¿cómo"),
+            TimedWord(start=0.8, end=1.1, word=" va?"),
+            TimedWord(start=1.3, end=1.6, word=" Pues"),
+            TimedWord(start=1.6, end=2.0, word=" bien."),
+        ]
+        turns = [
+            SpeakerTurn(start=0.0, end=1.2, speaker="SPEAKER_01"),
+            SpeakerTurn(start=1.2, end=2.5, speaker="SPEAKER_02"),
+        ]
+
+        out = assign_speakers_to_words(words, turns)
+        assert len(out) == 2
+        assert out[0].speaker == "SPEAKER_01"
+        assert out[0].text == "Valentí, ¿cómo va?"
+        assert out[1].speaker == "SPEAKER_02"
+        assert out[1].text == "Pues bien."
+
+
+class TestExtractTurns:
+    def test_supports_pyannote_v4_diarize_output(self) -> None:
+        class FakeAnnotation:
+            def itertracks(self, yield_label: bool = False):
+                assert yield_label is True
+                yield SimpleNamespace(start=5.0, end=8.0), 0, "SPEAKER_01"
+                yield SimpleNamespace(start=0.5, end=4.0), 0, "SPEAKER_00"
+
+        output = SimpleNamespace(speaker_diarization=FakeAnnotation())
+        turns = _extract_turns(output)
+        assert turns == [
+            SpeakerTurn(start=0.5, end=4.0, speaker="SPEAKER_00"),
+            SpeakerTurn(start=5.0, end=8.0, speaker="SPEAKER_01"),
+        ]
+
+    def test_supports_pyannote_v3_annotation(self) -> None:
+        class FakeAnnotation:
+            def itertracks(self, yield_label: bool = False):
+                assert yield_label is True
+                yield SimpleNamespace(start=1.0, end=3.0), 0, "SPEAKER_00"
+
+        turns = _extract_turns(FakeAnnotation())
+        assert turns == [SpeakerTurn(start=1.0, end=3.0, speaker="SPEAKER_00")]
+
+
+class TestTokenAndAvailability:
+    def test_resolve_hf_token_prefers_explicit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("HF_TOKEN", "env-token")
+        assert resolve_hf_token("explicit-token") == "explicit-token"
+
+    def test_resolve_hf_token_reads_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for key in ("HF_TOKEN", "HUGGINGFACE_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("HF_TOKEN", "hf_test_token")
+        assert resolve_hf_token() == "hf_test_token"
+
+    def test_unavailable_reason_missing_package(self) -> None:
+        with patch("podcast_ctl.engines.diarization.is_diarization_available", return_value=False):
+            reason = diarization_unavailable_reason("hf_token")
+            assert reason is not None
+            assert "pyannote-audio" in reason
+
+    def test_unavailable_reason_missing_token(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for key in ("HF_TOKEN", "HUGGINGFACE_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+            monkeypatch.delenv(key, raising=False)
+        with patch("podcast_ctl.engines.diarization.is_diarization_available", return_value=True):
+            reason = diarization_unavailable_reason()
+            assert reason is not None
+            assert "HF_TOKEN" in reason
+
+
+class TestWhisperEngineDiarizationWiring:
+    @pytest.mark.asyncio
+    async def test_diarize_fails_fast_when_unavailable(self, tmp_path: Path) -> None:
+        audio = tmp_path / "ep.mp3"
+        audio.write_bytes(b"fake")
+        ep = EpisodeMetadata(
+            show_title="Test Show",
+            episode_title="Test Ep",
+            episode_id="ep-1",
+            audio_url=str(audio),
+        )
+        engine = WhisperTranscriptionEngine(default_model_size="base")
+        with (
+            patch.object(engine, "is_available", return_value=True),
+            patch(
+                "podcast_ctl.engines.whisper_engine.diarization_unavailable_reason",
+                return_value="pyannote-audio is not installed",
+            ),
+        ):
+            with pytest.raises(EngineUnavailableError, match="pyannote-audio"):
+                await engine.transcribe(ep, diarize=True)
+
+    @pytest.mark.asyncio
+    async def test_diarize_assigns_speakers_to_segments(self, tmp_path: Path) -> None:
+        audio = tmp_path / "ep.mp3"
+        audio.write_bytes(b"fake")
+        ep = EpisodeMetadata(
+            show_title="Test Show",
+            episode_title="Test Ep",
+            episode_id="ep-2",
+            audio_url=str(audio),
+        )
+        mock_segments = [
+            TranscriptSegment(start=0.0, end=2.0, text="Hola"),
+            TranscriptSegment(start=2.0, end=5.0, text="Qué tal"),
+        ]
+        mock_turns = [
+            SpeakerTurn(start=0.0, end=2.0, speaker="SPEAKER_00"),
+            SpeakerTurn(start=2.0, end=5.0, speaker="SPEAKER_01"),
+        ]
+
+        async def fake_convert(_src: Path, dst: Path) -> bool:
+            dst.write_bytes(b"RIFFfakewav")  # noqa: ASYNC240
+            return True
+
+        engine = WhisperTranscriptionEngine(default_model_size="base")
+        with (
+            patch.object(engine, "is_available", return_value=True),
+            patch("podcast_ctl.engines.whisper_engine.diarization_unavailable_reason", return_value=None),
+            patch.object(engine, "_convert_to_wav", new_callable=AsyncMock, side_effect=fake_convert),
+            patch.object(
+                engine,
+                "_run_transcription_with_words",
+                return_value=(mock_segments, []),
+            ) as mock_transcribe,
+            patch("podcast_ctl.engines.whisper_engine.diarize_audio", return_value=mock_turns) as mock_diarize,
+        ):
+            result = await engine.transcribe(
+                ep,
+                diarize=True,
+                min_speakers=2,
+                max_speakers=3,
+                initial_prompt="Joan Boluda, Valentí Acconcia",
+            )
+
+        assert [s.speaker for s in result.segments] == ["SPEAKER_00", "SPEAKER_01"]
+        assert mock_diarize.call_args.kwargs["min_speakers"] == 2
+        assert mock_diarize.call_args.kwargs["max_speakers"] == 3
+        assert mock_transcribe.call_args.kwargs["initial_prompt"] == "Joan Boluda, Valentí Acconcia"
+
+    @pytest.mark.asyncio
+    async def test_diarize_uses_word_timestamps_when_available(self, tmp_path: Path) -> None:
+        audio = tmp_path / "ep.mp3"
+        audio.write_bytes(b"fake")
+        ep = EpisodeMetadata(
+            show_title="Test Show",
+            episode_title="Test Ep",
+            episode_id="ep-3",
+            audio_url=str(audio),
+        )
+        mock_words = [
+            TimedWord(start=0.0, end=0.6, word=" Valentí,"),
+            TimedWord(start=0.6, end=1.0, word=" ¿qué tal?"),
+            TimedWord(start=1.2, end=1.6, word=" Muy"),
+            TimedWord(start=1.6, end=2.0, word=" bien."),
+        ]
+        mock_turns = [
+            SpeakerTurn(start=0.0, end=1.1, speaker="SPEAKER_01"),
+            SpeakerTurn(start=1.1, end=2.2, speaker="SPEAKER_02"),
+        ]
+
+        async def fake_convert(_src: Path, dst: Path) -> bool:
+            dst.write_bytes(b"RIFFfakewav")  # noqa: ASYNC240
+            return True
+
+        engine = WhisperTranscriptionEngine(default_model_size="base")
+        with (
+            patch.object(engine, "is_available", return_value=True),
+            patch("podcast_ctl.engines.whisper_engine.diarization_unavailable_reason", return_value=None),
+            patch.object(engine, "_convert_to_wav", new_callable=AsyncMock, side_effect=fake_convert),
+            patch.object(engine, "_run_transcription_with_words", return_value=([], mock_words)),
+            patch("podcast_ctl.engines.whisper_engine.diarize_audio", return_value=mock_turns),
+        ):
+            result = await engine.transcribe(ep, diarize=True, min_speakers=2, max_speakers=3)
+
+        assert [(s.speaker, s.text) for s in result.segments] == [
+            ("SPEAKER_01", "Valentí, ¿qué tal?"),
+            ("SPEAKER_02", "Muy bien."),
+        ]

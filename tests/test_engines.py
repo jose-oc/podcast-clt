@@ -400,7 +400,7 @@ class TestYouTubeEngine:
 class TestWhisperEngine:
     def test_detect_optimal_device_and_compute(self) -> None:
         device, compute = detect_optimal_device_and_compute_type()
-        assert device in ("cuda", "cpu")
+        assert device in ("cuda", "mps", "cpu")
         assert compute in ("float16", "int8", "default")
 
     @pytest.mark.asyncio
