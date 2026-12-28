@@ -16,6 +16,8 @@ from podcast_ctl.engines.diarization import (
     assign_speakers_to_segments,
     assign_speakers_to_words,
     diarization_unavailable_reason,
+    diarize_audio,
+    is_diarization_available,
     resolve_hf_token,
 )
 from podcast_ctl.engines.whisper_engine import WhisperTranscriptionEngine
@@ -235,3 +237,60 @@ class TestWhisperEngineDiarizationWiring:
             ("SPEAKER_01", "Valentí, ¿qué tal?"),
             ("SPEAKER_02", "Muy bien."),
         ]
+
+
+class TestDiarizationAvailabilityProbe:
+    def test_native_import_failure_counts_as_unavailable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """torchcodec/FFmpeg load failures are not ImportError; they must still read as unavailable."""
+        import builtins
+
+        real_import = builtins.__import__
+
+        def fake_import(name: str, *args: object, **kwargs: object) -> object:
+            if name.startswith("pyannote"):
+                raise RuntimeError("Could not load libtorchcodec")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", fake_import)
+        assert is_diarization_available() is False
+
+    def test_diarize_audio_reports_native_load_failure(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A broken pyannote/torch install raises the friendly error, not a traceback."""
+        import builtins
+
+        real_import = builtins.__import__
+
+        def fake_import(name: str, *args: object, **kwargs: object) -> object:
+            if name.startswith(("torch", "pyannote")):
+                raise RuntimeError("Could not load libtorchcodec")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr("podcast_ctl.engines.diarization.is_diarization_available", lambda *a, **k: True)
+        monkeypatch.setattr(builtins, "__import__", fake_import)
+        with pytest.raises(EngineUnavailableError, match="failed to load"):
+            diarize_audio(tmp_path / "episode.wav", hf_token="hf_test_token")
+
+    @pytest.mark.asyncio
+    async def test_diarize_fails_before_transcribing_when_ffmpeg_is_missing(self, tmp_path: Path) -> None:
+        """Without ffmpeg there is no WAV to diarize, so fail before paying for the transcription."""
+        audio = tmp_path / "ep.mp3"
+        audio.write_bytes(b"fake")
+        ep = EpisodeMetadata(
+            show_title="Test Show",
+            episode_title="Test Ep",
+            episode_id="ep-4",
+            audio_url=str(audio),
+        )
+        engine = WhisperTranscriptionEngine(default_model_size="base")
+        with (
+            patch.object(engine, "is_available", return_value=True),
+            patch("podcast_ctl.engines.whisper_engine.diarization_unavailable_reason", return_value=None),
+            patch("podcast_ctl.engines.whisper_engine.shutil.which", return_value=None),
+            patch.object(engine, "_run_transcription_with_words") as mock_transcribe,
+        ):
+            with pytest.raises(EngineUnavailableError, match="ffmpeg"):
+                await engine.transcribe(ep, diarize=True)
+
+        mock_transcribe.assert_not_called()

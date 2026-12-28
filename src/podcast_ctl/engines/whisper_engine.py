@@ -313,6 +313,12 @@ class WhisperTranscriptionEngine(BaseTranscriptionEngine):
             reason = diarization_unavailable_reason(hf_token)
             if reason is not None:
                 raise EngineUnavailableError(f"Speaker diarization is unavailable: {reason}")
+            if shutil.which("ffmpeg") is None:
+                raise EngineUnavailableError(
+                    "Speaker diarization needs ffmpeg to normalize the audio to a 16 kHz mono PCM WAV. "
+                    "Install ffmpeg (macOS: 'brew install ffmpeg', Debian/Ubuntu: 'sudo apt install ffmpeg') "
+                    "or re-run without --diarize."
+                )
 
         # Audio source resolution
         local_path_arg = kwargs.get("audio_path") or kwargs.get("local_path")
@@ -386,7 +392,9 @@ class WhisperTranscriptionEngine(BaseTranscriptionEngine):
             if diarize:
                 if not converted or not temp_wav_file.exists():
                     raise TranscriptionEngineError(
-                        "Speaker diarization requires ffmpeg to normalize audio to 16 kHz PCM WAV."
+                        f"Speaker diarization needs a 16 kHz mono PCM WAV and converting '{audio_input.name}' with "
+                        "ffmpeg failed. Check that ffmpeg can read the source audio (the ffmpeg error is in the log) "
+                        "or re-run without --diarize."
                     )
                 logger.info(f"Diarizing '{episode.episode_title}' with '{diarize_model}'...")
                 turns = await asyncio.to_thread(

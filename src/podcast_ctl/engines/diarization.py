@@ -44,14 +44,21 @@ class TimedWord:
 
 
 def is_diarization_available() -> bool:
-    """Return True if ``pyannote.audio`` and ``torch`` can be imported."""
+    """Return True if ``pyannote.audio`` and ``torch`` can be imported.
+
+    A broken native dependency (torchcodec built against an incompatible FFmpeg, a partially
+    installed torch) fails at import time too, and that failure is not an ``ImportError``, so
+    anything other than a clean import counts as unavailable and the reason goes to the debug log.
+    """
     try:
         import pyannote.audio  # noqa: F401
         import torch  # noqa: F401
-
-        return True
     except ImportError:
         return False
+    except Exception as exc:  # native load failures surface as RuntimeError/OSError
+        logger.debug(f"pyannote.audio is installed but failed to import: {exc}")
+        return False
+    return True
 
 
 def resolve_hf_token(explicit_token: str | None = None) -> str | None:
@@ -298,8 +305,20 @@ def diarize_audio(
 
     _ensure_ssl_certs()
 
-    import torch
-    from pyannote.audio import Pipeline
+    try:
+        import torch
+        from pyannote.audio import Pipeline
+    except ImportError as exc:
+        raise EngineUnavailableError(
+            "pyannote-audio is not installed - install it with "
+            "'uv sync --extra whisper --extra diarization' "
+            "(or: pip install 'podcast-ctl[whisper,diarization]')"
+        ) from exc
+    except Exception as exc:
+        raise EngineUnavailableError(
+            f"pyannote-audio is installed but failed to load: {exc}. A common cause is torchcodec "
+            "failing against the system FFmpeg; reinstall the diarization extra or use a matching FFmpeg build."
+        ) from exc
 
     token = resolve_hf_token(hf_token)
     target_device = device or detect_diarization_device()
