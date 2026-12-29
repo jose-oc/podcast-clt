@@ -41,6 +41,36 @@ from podcast_ctl.models.transcript import (
 logger = logging.getLogger(__name__)
 
 
+def validate_whisper_device(device: str) -> str | None:
+    """Return an error message if ``device`` is not supported by this CTranslate2 build."""
+    dev = device.lower()
+    if dev == "cpu":
+        return None
+    try:
+        import ctranslate2
+    except ImportError:
+        return None
+    if dev == "cuda":
+        try:
+            if ctranslate2.get_cuda_device_count() > 0:
+                return None
+        except Exception:
+            pass
+        return "CUDA device requested, but no CUDA GPU is available to CTranslate2. Use '--device auto' or '--device cpu'."
+    if dev == "mps":
+        try:
+            supported = ctranslate2.get_supported_compute_types("mps")
+            if supported:
+                return None
+        except Exception as exc:
+            return (
+                f"MPS device requested, but this CTranslate2 build does not support MPS ({exc}). "
+                "Use '--device auto' or '--device cpu'."
+            )
+        return "MPS device requested, but no MPS compute types are supported. Use '--device auto' or '--device cpu'."
+    return f"Unsupported device '{device}'. Choose from: auto, cpu, mps, cuda."
+
+
 def detect_optimal_device_and_compute_type() -> tuple[str, str]:
     """Auto-detect optimal device ('cuda', 'mps', or 'cpu') and compute_type for faster-whisper."""
     # Check for CUDA

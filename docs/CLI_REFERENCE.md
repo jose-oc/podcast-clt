@@ -370,6 +370,9 @@ troubleshooting. Expected errors keep their short message either way; their trac
 | `PODCAST_CTL_EMBED_API_KEY`  | API key for the KB cloud embedding adapter.                                             | None                                        |
 | `GROQ_API_KEY`               | API key for Groq Cloud Whisper API.                                                     | None                                        |
 | `OPENAI_API_KEY`             | API key for OpenAI Whisper API.                                                         | None                                        |
+| `HF_TOKEN`                   | Hugging Face access token for gated `--diarize` models (pyannote).                      | None                                        |
+| `HUGGINGFACE_TOKEN`          | Alternative env var checked for `--diarize` if `HF_TOKEN` is unset.                     | None                                        |
+| `HUGGING_FACE_HUB_TOKEN`     | Alternative env var checked for `--diarize` if the two above are unset.                 | None                                        |
 
 ---
 

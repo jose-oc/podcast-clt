@@ -18,6 +18,7 @@ from podcast_ctl.discovery.resolver import resolve_input
 from podcast_ctl.engines.base import TranscriptionEngineError
 from podcast_ctl.engines.diarization import diarization_unavailable_reason
 from podcast_ctl.engines.dispatcher import TranscriptionDispatcher
+from podcast_ctl.engines.whisper_engine import validate_whisper_device
 from podcast_ctl.exporters.manager import ExportManager
 from podcast_ctl.gatekeeper.inspector import PreFlightInspector
 from podcast_ctl.gatekeeper.learning import KnowledgeLearner
@@ -175,12 +176,17 @@ def _display_selected_episodes(selected_episodes: list[EpisodeMetadata]) -> None
         console.info(f"... and {len(selected_episodes) - preview_limit} more episode(s).")
 
 
-def _missing_speakers_hint(result: TranscriptResult) -> str:
+def _missing_speakers_hint(result: TranscriptResult, *, forced: bool = False) -> str:
     """Explain why a --diarize run came back without speaker labels."""
     if result.tier_used != "whisper":
         return (
             f"the '{result.tier_used}' tier served this episode and diarization only runs on the local whisper tier. "
             "Re-run with '--engine whisper --force' to diarize it."
+        )
+    if forced:
+        return (
+            "the diarization pipeline detected no speaker turns for this audio "
+            "(e.g. silence or a very short clip), so re-running with '--force' will not add labels."
         )
     return (
         "the whisper tier returned a transcript without diarization, which usually means a cached one. "
@@ -377,6 +383,11 @@ def transcribe_command(
         console.error(f"Invalid --device '{device}'. Choose from: auto, cpu, mps, cuda.")
         raise typer.Exit(code=2)
     explicit_device = None if device_normalized == "auto" else device_normalized
+    if explicit_device is not None and engine.lower() in ("auto", "whisper"):
+        device_err = validate_whisper_device(explicit_device)
+        if device_err is not None:
+            console.error(device_err)
+            raise typer.Exit(code=2)
 
     if min_speakers is not None and min_speakers < 1:
         console.error("--min-speakers must be at least 1.")
@@ -551,7 +562,9 @@ def transcribe_command(
                 )
 
             if diarize and not any(seg.speaker for seg in result.segments):
-                console.warning(f"'{ep.episode_title}' has no speaker labels: {_missing_speakers_hint(result)}")
+                console.warning(
+                    f"'{ep.episode_title}' has no speaker labels: {_missing_speakers_hint(result, forced=force)}"
+                )
 
             saved_paths = export_mgr.export_all(
                 result=result,

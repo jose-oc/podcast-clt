@@ -43,22 +43,28 @@ class TimedWord:
     word: str
 
 
-def is_diarization_available() -> bool:
-    """Return True if ``pyannote.audio`` and ``torch`` can be imported.
+def _probe_diarization_import() -> tuple[str, str | None]:
+    """Probe ``pyannote.audio`` / ``torch`` imports.
 
-    A broken native dependency (torchcodec built against an incompatible FFmpeg, a partially
-    installed torch) fails at import time too, and that failure is not an ``ImportError``, so
-    anything other than a clean import counts as unavailable and the reason goes to the debug log.
+    Returns ``("ok", None)``, ``("missing", reason)`` for ``ImportError``, or
+    ``("broken", error_text)`` when a native dependency (e.g. torchcodec) fails
+    to load at import time.
     """
     try:
         import pyannote.audio  # noqa: F401
         import torch  # noqa: F401
-    except ImportError:
-        return False
+    except ImportError as exc:
+        return "missing", str(exc)
     except Exception as exc:  # native load failures surface as RuntimeError/OSError
         logger.debug(f"pyannote.audio is installed but failed to import: {exc}")
-        return False
-    return True
+        return "broken", str(exc)
+    return "ok", None
+
+
+def is_diarization_available() -> bool:
+    """Return True if ``pyannote.audio`` and ``torch`` can be imported."""
+    status, _ = _probe_diarization_import()
+    return status == "ok"
 
 
 def resolve_hf_token(explicit_token: str | None = None) -> str | None:
@@ -74,11 +80,18 @@ def resolve_hf_token(explicit_token: str | None = None) -> str | None:
 
 def diarization_unavailable_reason(explicit_token: str | None = None) -> str | None:
     """Explain why local diarization cannot run, or return None if ready."""
-    if not is_diarization_available():
+    status, detail = _probe_diarization_import()
+    if status == "missing":
         return (
             "pyannote-audio is not installed - install it with "
             "'uv sync --extra whisper --extra diarization' "
             "(or: pip install 'podcast-ctl[whisper,diarization]')"
+        )
+    if status == "broken":
+        return (
+            f"pyannote-audio is installed but failed to load: {detail}. "
+            "A common cause is torchcodec failing against the system FFmpeg; "
+            "reinstall the diarization extra or use a matching FFmpeg build."
         )
     if not resolve_hf_token(explicit_token):
         return (

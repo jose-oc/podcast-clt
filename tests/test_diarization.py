@@ -148,15 +148,28 @@ class TestTokenAndAvailability:
         assert resolve_hf_token() == "hf_test_token"
 
     def test_unavailable_reason_missing_package(self) -> None:
-        with patch("podcast_ctl.engines.diarization.is_diarization_available", return_value=False):
+        with patch(
+            "podcast_ctl.engines.diarization._probe_diarization_import",
+            return_value=("missing", "No module named 'pyannote'"),
+        ):
             reason = diarization_unavailable_reason("hf_token")
             assert reason is not None
-            assert "pyannote-audio" in reason
+            assert "is not installed" in reason
+
+    def test_unavailable_reason_broken_package(self) -> None:
+        with patch(
+            "podcast_ctl.engines.diarization._probe_diarization_import",
+            return_value=("broken", "Could not load libtorchcodec"),
+        ):
+            reason = diarization_unavailable_reason("hf_token")
+            assert reason is not None
+            assert "installed but failed to load" in reason
+            assert "libtorchcodec" in reason
 
     def test_unavailable_reason_missing_token(self, monkeypatch: pytest.MonkeyPatch) -> None:
         for key in ("HF_TOKEN", "HUGGINGFACE_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
             monkeypatch.delenv(key, raising=False)
-        with patch("podcast_ctl.engines.diarization.is_diarization_available", return_value=True):
+        with patch("podcast_ctl.engines.diarization._probe_diarization_import", return_value=("ok", None)):
             reason = diarization_unavailable_reason()
             assert reason is not None
             assert "HF_TOKEN" in reason
@@ -313,7 +326,10 @@ class TestDiarizationAvailabilityProbe:
                 raise RuntimeError("Could not load libtorchcodec")
             return real_import(name, *args, **kwargs)
 
-        monkeypatch.setattr("podcast_ctl.engines.diarization.is_diarization_available", lambda *a, **k: True)
+        monkeypatch.setattr(
+            "podcast_ctl.engines.diarization._probe_diarization_import",
+            lambda *a, **k: ("ok", None),
+        )
         monkeypatch.setattr(builtins, "__import__", fake_import)
         with pytest.raises(EngineUnavailableError, match="failed to load"):
             diarize_audio(tmp_path / "episode.wav", hf_token="hf_test_token")
@@ -340,3 +356,51 @@ class TestDiarizationAvailabilityProbe:
                 await engine.transcribe(ep, diarize=True)
 
         mock_transcribe.assert_not_called()
+
+
+class TestDeviceAndCliGuards:
+    def test_validate_whisper_device_cpu_always_ok(self) -> None:
+        from podcast_ctl.engines.whisper_engine import validate_whisper_device
+
+        assert validate_whisper_device("cpu") is None
+
+    def test_validate_whisper_device_rejects_unknown(self) -> None:
+        from podcast_ctl.engines.whisper_engine import validate_whisper_device
+
+        err = validate_whisper_device("tpu")
+        assert err is not None
+        assert "tpu" in err
+
+    def test_missing_speakers_hint_forced_does_not_loop_force(self) -> None:
+        from podcast_ctl.cli.commands.transcribe import _missing_speakers_hint
+        from podcast_ctl.models.transcript import TranscriptResult
+
+        ep = EpisodeMetadata(show_title="S", episode_title="E", episode_id="1")
+        result = TranscriptResult(metadata=ep, segments=[], tier_used="whisper")
+        hint = _missing_speakers_hint(result, forced=True)
+        assert "no speaker turns" in hint
+        assert "will not add labels" in hint
+
+    def test_cli_invalid_device_exits_2(self) -> None:
+        from typer.testing import CliRunner
+
+        from podcast_ctl.cli.main import app
+
+        runner = CliRunner()
+        res = runner.invoke(app, ["transcribe", "dummy.mp3", "--device", "tpu"])
+        assert res.exit_code == 2
+        assert "Invalid --device" in res.output
+
+    def test_cli_diarize_missing_ffmpeg_exits_2(self) -> None:
+        from typer.testing import CliRunner
+
+        from podcast_ctl.cli.main import app
+
+        runner = CliRunner()
+        with (
+            patch("podcast_ctl.cli.commands.transcribe.diarization_unavailable_reason", return_value=None),
+            patch("podcast_ctl.cli.commands.transcribe.shutil.which", return_value=None),
+        ):
+            res = runner.invoke(app, ["transcribe", "dummy.mp3", "--engine", "whisper", "--diarize"])
+        assert res.exit_code == 2
+        assert "ffmpeg" in res.output
