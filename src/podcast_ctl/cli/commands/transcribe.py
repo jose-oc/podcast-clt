@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 from datetime import date
 from pathlib import Path
 from typing import Annotated
 
 import typer
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from podcast_ctl.cli import selection
 from podcast_ctl.discovery.resolver import resolve_input
 from podcast_ctl.engines.base import TranscriptionEngineError
+from podcast_ctl.engines.diarization import diarization_unavailable_reason
 from podcast_ctl.engines.dispatcher import TranscriptionDispatcher
+from podcast_ctl.engines.whisper_engine import validate_whisper_device
 from podcast_ctl.exporters.manager import ExportManager
 from podcast_ctl.gatekeeper.inspector import PreFlightInspector
 from podcast_ctl.gatekeeper.learning import KnowledgeLearner
@@ -23,7 +27,7 @@ from podcast_ctl.gatekeeper.prompts import (
     prompt_batch_confirmation,
     prompt_cloud_cost_approval,
 )
-from podcast_ctl.models.transcript import EpisodeMetadata
+from podcast_ctl.models.transcript import EpisodeMetadata, TranscriptResult
 from podcast_ctl.storage.repository import StorageRepository
 from podcast_ctl.ui.console import console
 
@@ -172,6 +176,24 @@ def _display_selected_episodes(selected_episodes: list[EpisodeMetadata]) -> None
         console.info(f"... and {len(selected_episodes) - preview_limit} more episode(s).")
 
 
+def _missing_speakers_hint(result: TranscriptResult, *, forced: bool = False) -> str:
+    """Explain why a --diarize run came back without speaker labels."""
+    if result.tier_used != "whisper":
+        return (
+            f"the '{result.tier_used}' tier served this episode and diarization only runs on the local whisper tier. "
+            "Re-run with '--engine whisper --force' to diarize it."
+        )
+    if forced:
+        return (
+            "the diarization pipeline detected no speaker turns for this audio "
+            "(e.g. silence or a very short clip), so re-running with '--force' will not add labels."
+        )
+    return (
+        "the whisper tier returned a transcript without diarization, which usually means a cached one. "
+        "Re-run with '--force' to diarize it again."
+    )
+
+
 def transcribe_command(
     input_source: Annotated[
         str,
@@ -255,9 +277,51 @@ def transcribe_command(
         str,
         typer.Option(
             "--model-size",
-            help="Whisper model size: 'tiny', 'base', 'small', 'medium', 'large-v3'",
+            help="Whisper model size: 'tiny', 'base', 'small', 'medium', 'large-v3-turbo', 'large-v3'",
         ),
     ] = "base",
+    diarize: Annotated[
+        bool,
+        typer.Option(
+            "--diarize",
+            help="Enable local speaker diarization with pyannote (requires '--extra diarization' and HF_TOKEN)",
+        ),
+    ] = False,
+    min_speakers: Annotated[
+        int | None,
+        typer.Option(
+            "--min-speakers",
+            help="Minimum expected speakers when using --diarize",
+        ),
+    ] = None,
+    max_speakers: Annotated[
+        int | None,
+        typer.Option(
+            "--max-speakers",
+            help="Maximum expected speakers when using --diarize",
+        ),
+    ] = None,
+    diarize_model: Annotated[
+        str,
+        typer.Option(
+            "--diarize-model",
+            help="Hugging Face pyannote diarization model id when using --diarize",
+        ),
+    ] = "pyannote/speaker-diarization-community-1",
+    initial_prompt: Annotated[
+        str | None,
+        typer.Option(
+            "--initial-prompt",
+            help="Optional context/glossary prompt for Whisper (proper nouns, brand names, jargon)",
+        ),
+    ] = None,
+    device: Annotated[
+        str,
+        typer.Option(
+            "--device",
+            help="Compute device for local Whisper and diarization: 'auto', 'cpu', 'mps', 'cuda'",
+        ),
+    ] = "auto",
     format: Annotated[
         str,
         typer.Option(
@@ -312,7 +376,55 @@ def transcribe_command(
       podcast-ctl transcribe "Huberman Lab" --match "sleep" --yes
       podcast-ctl transcribe https://youtu.be/<video_id>
       podcast-ctl transcribe ./episode.mp3 --engine whisper --model-size small
+      podcast-ctl transcribe ./interview.m4a --engine whisper --diarize --min-speakers 2
     """
+    device_normalized = device.lower()
+    if device_normalized not in ("auto", "cpu", "mps", "cuda"):
+        console.error(f"Invalid --device '{device}'. Choose from: auto, cpu, mps, cuda.")
+        raise typer.Exit(code=2)
+    explicit_device = None if device_normalized == "auto" else device_normalized
+    if explicit_device is not None and engine.lower() in ("auto", "whisper"):
+        device_err = validate_whisper_device(explicit_device)
+        if device_err is not None:
+            console.error(device_err)
+            raise typer.Exit(code=2)
+
+    if min_speakers is not None and min_speakers < 1:
+        console.error("--min-speakers must be at least 1.")
+        raise typer.Exit(code=2)
+    if max_speakers is not None and max_speakers < 1:
+        console.error("--max-speakers must be at least 1.")
+        raise typer.Exit(code=2)
+    if min_speakers is not None and max_speakers is not None and min_speakers > max_speakers:
+        console.error("--min-speakers must be less than or equal to --max-speakers.")
+        raise typer.Exit(code=2)
+    if not diarize and (min_speakers is not None or max_speakers is not None):
+        console.error("--min-speakers and --max-speakers only apply together with --diarize.")
+        raise typer.Exit(code=2)
+    if diarize:
+        # Diarization runs inside the local whisper tier, so check its prerequisites now
+        # instead of letting the tier fall back to another engine and return a transcript
+        # with no speaker labels at all.
+        if engine.lower() not in ("auto", "whisper"):
+            console.error(
+                f"--diarize only runs on the local whisper tier, so it cannot be combined with --engine {engine}. "
+                "Use '--engine whisper', or '--engine auto' and make sure the whisper tier is the one that runs."
+            )
+            raise typer.Exit(code=2)
+        reason = diarization_unavailable_reason()
+        if reason is not None:
+            # Escaped: the hint carries a pip extra ('podcast-ctl[whisper,diarization]'), and Rich
+            # would otherwise read the brackets as a style tag and drop them.
+            console.error(escape(f"--diarize is unavailable: {reason}"))
+            raise typer.Exit(code=2)
+        if shutil.which("ffmpeg") is None:
+            console.error(
+                "--diarize needs ffmpeg to normalize the audio to a 16 kHz mono PCM WAV. "
+                "Install ffmpeg (macOS: 'brew install ffmpeg', Debian/Ubuntu: 'sudo apt install ffmpeg') "
+                "or drop --diarize."
+            )
+            raise typer.Exit(code=2)
+
     # 1. Resolve input source
     with console.status_spinner(f"Resolving input source '[bold white]{input_source}[/bold white]'..."):
         resolved = resolve_input(input_source)
@@ -430,7 +542,7 @@ def transcribe_command(
                         KnowledgeLearner.learn_cloud_preference(repo, ep.effective_show_id, True)
 
         try:
-            with console.status_spinner(f"Transcribing '{ep.episode_title}'..."):
+            with console.status_spinner(f"Transcribing '{ep.episode_title}'...") as status:
                 result = asyncio.run(
                     dispatcher.transcribe(
                         episode=ep,
@@ -439,7 +551,19 @@ def transcribe_command(
                         model_size=model_size,
                         keep_audio=keep_audio,
                         youtube_delay=youtube_delay,
+                        diarize=diarize,
+                        min_speakers=min_speakers,
+                        max_speakers=max_speakers,
+                        diarize_model=diarize_model,
+                        initial_prompt=initial_prompt,
+                        device=explicit_device,
+                        progress_callback=status.update,
                     )
+                )
+
+            if diarize and not any(seg.speaker for seg in result.segments):
+                console.warning(
+                    f"'{ep.episode_title}' has no speaker labels: {_missing_speakers_hint(result, forced=force)}"
                 )
 
             saved_paths = export_mgr.export_all(

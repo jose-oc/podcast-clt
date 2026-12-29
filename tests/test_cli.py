@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 from podcast_ctl import __version__, errors
 from podcast_ctl.cli import main as main_module
+from podcast_ctl.cli.commands.transcribe import _missing_speakers_hint
 from podcast_ctl.cli.main import app
 from podcast_ctl.discovery.itunes import PodcastSearchResult
 from podcast_ctl.discovery.resolver import ResolvedSource
@@ -472,6 +473,103 @@ def test_transcribe_invalid_episode_filter() -> None:
         result = runner.invoke(app, ["transcribe", "https://showc.com/rss", "-e", "NonExistent"])
         assert result.exit_code == 1
         assert "No episode found matching filter" in (result.stderr or result.stdout or result.output)
+
+
+def test_transcribe_speaker_bounds_require_diarize() -> None:
+    """Speaker bounds are meaningless without --diarize, so they must not be ignored silently."""
+    result = runner.invoke(app, ["transcribe", "https://alpha.com/feed.xml", "--min-speakers", "2"])
+    output = result.stderr or result.stdout or result.output
+    assert result.exit_code == 2
+    assert "only apply together with --diarize" in output
+
+
+def test_transcribe_diarize_rejects_engines_that_cannot_diarize() -> None:
+    """--diarize runs inside the whisper tier only, so an explicit other engine is an error."""
+    result = runner.invoke(app, ["transcribe", "https://alpha.com/feed.xml", "--engine", "youtube", "--diarize"])
+    output = result.stderr or result.stdout or result.output
+    assert result.exit_code == 2
+    assert "only runs on the local whisper tier" in output
+
+
+def test_transcribe_diarize_checks_prerequisites_before_resolving_input() -> None:
+    """Missing pyannote or HF token must fail before the feed is fetched and anything is transcribed."""
+    with (
+        patch(
+            "podcast_ctl.cli.commands.transcribe.diarization_unavailable_reason",
+            return_value="pyannote-audio is not installed - pip install 'podcast-ctl[whisper,diarization]'",
+        ),
+        patch("podcast_ctl.cli.commands.transcribe.resolve_input") as mock_resolve,
+    ):
+        result = runner.invoke(app, ["transcribe", "https://alpha.com/feed.xml", "--diarize"])
+        output = result.stderr or result.stdout or result.output
+        assert result.exit_code == 2
+        assert "pyannote-audio is not installed" in output
+        # Rich markup must not swallow the pip extra in the hint.
+        assert "podcast-ctl[whisper,diarization]" in output
+        mock_resolve.assert_not_called()
+
+
+def test_transcribe_diarize_warns_when_transcript_has_no_speakers(tmp_path: Path) -> None:
+    """A --diarize run served by another tier must say so instead of looking diarized."""
+    mock_episode = EpisodeMetadata(
+        show_title="Podcast Alpha",
+        episode_title="Episode 200",
+        episode_id="alpha-200",
+        duration_seconds=600.0,
+        audio_url="https://audio.com/200.mp3",
+        source_type="rss",
+    )
+    mock_resolved = ResolvedSource(
+        source_type="rss",
+        query="https://alpha.com/feed.xml",
+        episodes=[mock_episode],
+    )
+    mock_result = TranscriptResult(
+        metadata=mock_episode,
+        segments=[TranscriptSegment(start=0.0, end=5.0, text="Hola a todos.")],
+        tier_used="rss",
+        raw_text="Hola a todos.",
+    )
+
+    with (
+        patch("podcast_ctl.cli.commands.transcribe.resolve_input", return_value=mock_resolved),
+        patch("podcast_ctl.cli.commands.transcribe.diarization_unavailable_reason", return_value=None),
+        patch("podcast_ctl.cli.commands.transcribe.shutil.which", return_value="/usr/bin/ffmpeg"),
+        patch(
+            "podcast_ctl.engines.dispatcher.TranscriptionDispatcher.transcribe",
+            new_callable=AsyncMock,
+            return_value=mock_result,
+        ),
+    ):
+        result = runner.invoke(
+            app,
+            [
+                "transcribe",
+                "https://alpha.com/feed.xml",
+                "--diarize",
+                "--output-dir",
+                str(tmp_path / "transcripts"),
+                "--format",
+                "markdown",
+                "--yes",
+            ],
+        )
+
+    assert result.exit_code == 0
+    assert "has no speaker labels" in result.stdout
+    assert "Re-run with '--engine whisper --force'" in result.stdout
+
+
+def test_missing_speakers_hint_distinguishes_cached_whisper_runs() -> None:
+    """The cached-whisper case needs a different hint from the other-tier case."""
+    cached = TranscriptResult(
+        metadata=EpisodeMetadata(show_title="S", episode_title="E", episode_id="e-1"),
+        segments=[TranscriptSegment(start=0.0, end=1.0, text="hola")],
+        tier_used="whisper",
+    )
+    hint = _missing_speakers_hint(cached)
+    assert "cached" in hint
+    assert "--force" in hint
 
 
 # =============================================================================

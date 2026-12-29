@@ -43,3 +43,4 @@ htmlcov/
 transcripts/
 audio_cache/
 temp_test_results/
+mise.local.toml

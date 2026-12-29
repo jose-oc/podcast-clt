@@ -24,6 +24,14 @@ from podcast_ctl.engines.base import (
     EngineUnavailableError,
     TranscriptionEngineError,
 )
+from podcast_ctl.engines.diarization import (
+    DEFAULT_DIARIZATION_MODEL,
+    TimedWord,
+    assign_speakers_to_segments,
+    assign_speakers_to_words,
+    diarization_unavailable_reason,
+    diarize_audio,
+)
 from podcast_ctl.models.transcript import (
     EpisodeMetadata,
     TranscriptResult,
@@ -33,8 +41,38 @@ from podcast_ctl.models.transcript import (
 logger = logging.getLogger(__name__)
 
 
+def validate_whisper_device(device: str) -> str | None:
+    """Return an error message if ``device`` is not supported by this CTranslate2 build."""
+    dev = device.lower()
+    if dev == "cpu":
+        return None
+    try:
+        import ctranslate2
+    except ImportError:
+        return None
+    if dev == "cuda":
+        try:
+            if ctranslate2.get_cuda_device_count() > 0:
+                return None
+        except Exception:
+            pass
+        return "CUDA device requested, but no CUDA GPU is available to CTranslate2. Use '--device auto' or '--device cpu'."
+    if dev == "mps":
+        try:
+            supported = ctranslate2.get_supported_compute_types("mps")
+            if supported:
+                return None
+        except Exception as exc:
+            return (
+                f"MPS device requested, but this CTranslate2 build does not support MPS ({exc}). "
+                "Use '--device auto' or '--device cpu'."
+            )
+        return "MPS device requested, but no MPS compute types are supported. Use '--device auto' or '--device cpu'."
+    return f"Unsupported device '{device}'. Choose from: auto, cpu, mps, cuda."
+
+
 def detect_optimal_device_and_compute_type() -> tuple[str, str]:
-    """Auto-detect optimal device ('cuda' vs 'cpu') and compute_type for faster-whisper."""
+    """Auto-detect optimal device ('cuda', 'mps', or 'cpu') and compute_type for faster-whisper."""
     # Check for CUDA
     try:
         import ctranslate2
@@ -44,14 +82,26 @@ def detect_optimal_device_and_compute_type() -> tuple[str, str]:
     except Exception:
         pass
 
-    # Check for Apple Silicon / macOS ARM64
+    # Check for Apple Silicon / macOS ARM64 with CTranslate2 MPS support
     is_apple_silicon = platform.system() == "Darwin" and platform.machine() == "arm64"
     if is_apple_silicon:
-        # On Apple Silicon ARM64, CTranslate2 CPU execution with int8 or default runs with Accelerate
+        try:
+            import ctranslate2
+
+            supported = ctranslate2.get_supported_compute_types("mps")
+            if supported and "float16" in supported:
+                return "mps", "float16"
+        except Exception:
+            pass
         return "cpu", "int8"
 
     # Default CPU fallback
     return "cpu", "int8"
+
+
+def default_compute_type_for(device: str) -> str:
+    """Compute type that matches ``device`` when the caller does not choose one."""
+    return "int8" if device == "cpu" else "float16"
 
 
 class WhisperTranscriptionEngine(BaseTranscriptionEngine):
@@ -89,6 +139,26 @@ class WhisperTranscriptionEngine(BaseTranscriptionEngine):
             "faster-whisper is not installed - install it with "
             "'uv sync --extra whisper' (or: pip install 'podcast-ctl[whisper]')"
         )
+
+    def resolve_device_and_compute_type(
+        self,
+        device: str | None = None,
+        compute_type: str | None = None,
+    ) -> tuple[str, str]:
+        """Pick the device/compute pair, keeping the compute type matched to the device used.
+
+        The compute type has to follow the device that will actually run. On Apple Silicon the
+        detector returns ``("mps", "float16")``; before this, an explicit ``--device cpu`` kept
+        ``float16``, which CTranslate2 runs as ``float32`` on the CPU, losing the int8 path.
+        """
+        detected_device, detected_compute = detect_optimal_device_and_compute_type()
+        resolved_device = device or self._custom_device or detected_device
+        resolved_compute = compute_type or self._custom_compute_type
+        if resolved_compute is not None:
+            return resolved_device, resolved_compute
+        if resolved_device == detected_device:
+            return resolved_device, detected_compute
+        return resolved_device, default_compute_type_for(resolved_device)
 
     def get_model(self, model_size: str, device: str, compute_type: str) -> Any:
         """Load or retrieve cached WhisperModel instance."""
@@ -165,10 +235,14 @@ class WhisperTranscriptionEngine(BaseTranscriptionEngine):
         language: str | None = None,
         beam_size: int = 5,
         vad_filter: bool = True,
+        initial_prompt: str | None = None,
         **whisper_kwargs: Any,
     ) -> list[TranscriptSegment]:
         """Execute faster-whisper transcription in a worker thread."""
         model = self.get_model(model_size, device, compute_type)
+
+        if initial_prompt:
+            whisper_kwargs["initial_prompt"] = initial_prompt
 
         segments_iter, _info = model.transcribe(
             audio_file_path,
@@ -200,6 +274,68 @@ class WhisperTranscriptionEngine(BaseTranscriptionEngine):
 
         return segments
 
+    def _run_transcription_with_words(
+        self,
+        audio_file_path: str,
+        model_size: str,
+        device: str,
+        compute_type: str,
+        language: str | None = None,
+        beam_size: int = 5,
+        vad_filter: bool = True,
+        initial_prompt: str | None = None,
+        **whisper_kwargs: Any,
+    ) -> tuple[list[TranscriptSegment], list[TimedWord]]:
+        """Execute faster-whisper with ``word_timestamps=True`` for precise speaker splitting."""
+        model = self.get_model(model_size, device, compute_type)
+
+        if initial_prompt:
+            whisper_kwargs["initial_prompt"] = initial_prompt
+
+        segments_iter, _info = model.transcribe(
+            audio_file_path,
+            beam_size=beam_size,
+            language=language,
+            vad_filter=vad_filter,
+            word_timestamps=True,
+            **whisper_kwargs,
+        )
+
+        segments: list[TranscriptSegment] = []
+        words: list[TimedWord] = []
+        for seg in segments_iter:
+            confidence = None
+            if hasattr(seg, "avg_logprob") and seg.avg_logprob is not None:
+                try:
+                    confidence = round(max(0.0, min(1.0, math.exp(seg.avg_logprob))), 3)
+                except OverflowError:
+                    confidence = 1.0
+
+            text = seg.text.strip()
+            if text:
+                segments.append(
+                    TranscriptSegment(
+                        start=round(seg.start, 3),
+                        end=round(seg.end, 3),
+                        text=text,
+                        confidence=confidence,
+                    )
+                )
+
+            seg_words = getattr(seg, "words", None) or []
+            for w in seg_words:
+                w_text = getattr(w, "word", "")
+                if w_text and w_text.strip():
+                    words.append(
+                        TimedWord(
+                            start=float(w.start),
+                            end=float(w.end),
+                            word=w_text,
+                        )
+                    )
+
+        return segments, words
+
     async def transcribe(
         self,
         episode: EpisodeMetadata,
@@ -214,13 +350,33 @@ class WhisperTranscriptionEngine(BaseTranscriptionEngine):
             )
 
         # Device & compute type resolution
-        detected_device, detected_compute = detect_optimal_device_and_compute_type()
-        device = kwargs.get("device") or self._custom_device or detected_device
-        compute_type = kwargs.get("compute_type") or self._custom_compute_type or detected_compute
+        device, compute_type = self.resolve_device_and_compute_type(
+            kwargs.get("device"),
+            kwargs.get("compute_type"),
+        )
         model_size = kwargs.get("model_size") or self.default_model_size
         language = kwargs.get("language")
         beam_size = kwargs.get("beam_size", 5)
         keep_audio = kwargs.get("keep_audio", False)
+        initial_prompt = kwargs.get("initial_prompt")
+        diarize = bool(kwargs.get("diarize", False))
+        min_speakers = kwargs.get("min_speakers")
+        max_speakers = kwargs.get("max_speakers")
+        diarize_model = kwargs.get("diarize_model") or DEFAULT_DIARIZATION_MODEL
+        hf_token = kwargs.get("hf_token")
+        explicit_device = kwargs.get("device")
+        progress_callback = kwargs.get("progress_callback")
+
+        if diarize:
+            reason = diarization_unavailable_reason(hf_token)
+            if reason is not None:
+                raise EngineUnavailableError(f"Speaker diarization is unavailable: {reason}")
+            if shutil.which("ffmpeg") is None:
+                raise EngineUnavailableError(
+                    "Speaker diarization needs ffmpeg to normalize the audio to a 16 kHz mono PCM WAV. "
+                    "Install ffmpeg (macOS: 'brew install ffmpeg', Debian/Ubuntu: 'sudo apt install ffmpeg') "
+                    "or re-run without --diarize."
+                )
 
         # Audio source resolution
         local_path_arg = kwargs.get("audio_path") or kwargs.get("local_path")
@@ -267,15 +423,53 @@ class WhisperTranscriptionEngine(BaseTranscriptionEngine):
                 transcribe_target_file = str(audio_input)
 
             logger.info(f"Transcribing '{episode.episode_title}' with model '{model_size}'...")
-            segments = await asyncio.to_thread(
-                self._run_transcription,
-                transcribe_target_file,
-                model_size,
-                device,
-                compute_type,
-                language=language,
-                beam_size=beam_size,
-            )
+            words: list[TimedWord] = []
+            if diarize:
+                segments, words = await asyncio.to_thread(
+                    self._run_transcription_with_words,
+                    transcribe_target_file,
+                    model_size,
+                    device,
+                    compute_type,
+                    language=language,
+                    beam_size=beam_size,
+                    initial_prompt=initial_prompt,
+                )
+            else:
+                segments = await asyncio.to_thread(
+                    self._run_transcription,
+                    transcribe_target_file,
+                    model_size,
+                    device,
+                    compute_type,
+                    language=language,
+                    beam_size=beam_size,
+                    initial_prompt=initial_prompt,
+                )
+
+            if diarize:
+                if not converted or not temp_wav_file.exists():
+                    raise TranscriptionEngineError(
+                        f"Speaker diarization needs a 16 kHz mono PCM WAV and converting '{audio_input.name}' with "
+                        "ffmpeg failed. Check that ffmpeg can read the source audio (the ffmpeg error is in the log) "
+                        "or re-run without --diarize."
+                    )
+                logger.info(f"Diarizing '{episode.episode_title}' with '{diarize_model}'...")
+                if callable(progress_callback):
+                    progress_callback(f"Diarizing '{episode.episode_title}'...")
+                turns = await asyncio.to_thread(
+                    diarize_audio,
+                    temp_wav_file,
+                    model_name=diarize_model,
+                    min_speakers=min_speakers,
+                    max_speakers=max_speakers,
+                    hf_token=hf_token,
+                    device=explicit_device,
+                )
+                if words:
+                    segments = assign_speakers_to_words(words, turns)
+                else:
+                    segments = assign_speakers_to_segments(segments, turns)
 
             return TranscriptResult(
                 metadata=episode,
