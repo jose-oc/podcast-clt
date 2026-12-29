@@ -41,6 +41,7 @@ from podcast_ctl.engines.channel_search import (
     search_channel_for_episode,
     title_similarity,
 )
+from podcast_ctl.engines.whisper_engine import default_compute_type_for
 from podcast_ctl.models import (
     EpisodeMapping,
     EpisodeMetadata,
@@ -402,6 +403,38 @@ class TestWhisperEngine:
         device, compute = detect_optimal_device_and_compute_type()
         assert device in ("cuda", "mps", "cpu")
         assert compute in ("float16", "int8", "default")
+
+    def test_default_compute_type_follows_device(self) -> None:
+        assert default_compute_type_for("cpu") == "int8"
+        assert default_compute_type_for("mps") == "float16"
+        assert default_compute_type_for("cuda") == "float16"
+
+    def test_explicit_cpu_device_keeps_int8_when_auto_picks_mps(self) -> None:
+        """--device cpu on Apple Silicon must not inherit the float16 chosen for MPS."""
+        engine = WhisperTranscriptionEngine()
+        with patch(
+            "podcast_ctl.engines.whisper_engine.detect_optimal_device_and_compute_type",
+            return_value=("mps", "float16"),
+        ):
+            assert engine.resolve_device_and_compute_type("cpu") == ("cpu", "int8")
+            assert engine.resolve_device_and_compute_type("mps") == ("mps", "float16")
+            assert engine.resolve_device_and_compute_type() == ("mps", "float16")
+
+    def test_explicit_compute_type_still_wins(self) -> None:
+        engine = WhisperTranscriptionEngine()
+        with patch(
+            "podcast_ctl.engines.whisper_engine.detect_optimal_device_and_compute_type",
+            return_value=("mps", "float16"),
+        ):
+            assert engine.resolve_device_and_compute_type("cpu", "float32") == ("cpu", "float32")
+
+    def test_constructor_overrides_are_kept(self) -> None:
+        engine = WhisperTranscriptionEngine(device="cpu", compute_type="float32")
+        with patch(
+            "podcast_ctl.engines.whisper_engine.detect_optimal_device_and_compute_type",
+            return_value=("cuda", "float16"),
+        ):
+            assert engine.resolve_device_and_compute_type() == ("cpu", "float32")
 
     @pytest.mark.asyncio
     async def test_whisper_engine_transcribe_mock(

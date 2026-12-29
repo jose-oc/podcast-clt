@@ -51,6 +51,40 @@ class TestSpeakerAssignment:
         assert out[0].speaker == "SPEAKER_01"
         assert out[1].speaker is None
 
+    def test_nearest_turn_fallback_with_nested_turns(self) -> None:
+        """Overlapped speech nests turns, so the nearest turn behind a span is the latest-ending one."""
+        turns = [
+            SpeakerTurn(start=0.0, end=10.0, speaker="SPEAKER_00"),
+            SpeakerTurn(start=5.0, end=14.0, speaker="SPEAKER_01"),
+            SpeakerTurn(start=8.0, end=9.0, speaker="SPEAKER_02"),
+        ]
+        segments = [
+            TranscriptSegment(start=11.0, end=11.5, text="Muy bien"),
+            TranscriptSegment(start=14.2, end=14.5, text="Gracias por venir"),
+            TranscriptSegment(start=16.0, end=16.5, text="Hasta luego"),
+        ]
+
+        out = assign_speakers_to_segments(segments, turns)
+        # 11.0 overlaps the long turn; 14.2 sits 0.2 s after it ends, and the nested 8-9 s turn
+        # comes later in the list but ends 5 s earlier; 16.0 is past every turn.
+        assert [s.speaker for s in out] == ["SPEAKER_01", "SPEAKER_01", None]
+
+    def test_assign_words_keeps_label_after_nested_turn(self) -> None:
+        """Word-level assignment shares the cursor and must not fall back to the nested turn."""
+        turns = [
+            SpeakerTurn(start=0.0, end=10.0, speaker="SPEAKER_00"),
+            SpeakerTurn(start=5.0, end=14.0, speaker="SPEAKER_01"),
+            SpeakerTurn(start=8.0, end=9.0, speaker="SPEAKER_02"),
+        ]
+        words = [
+            TimedWord(start=14.2, end=14.4, word=" Gracias"),
+            TimedWord(start=14.5, end=14.7, word=" por"),
+            TimedWord(start=14.8, end=15.0, word=" venir"),
+        ]
+
+        out = assign_speakers_to_words(words, turns)
+        assert [(s.speaker, s.text) for s in out] == [("SPEAKER_01", "Gracias por venir")]
+
     def test_empty_turns_preserves_segments(self) -> None:
         segments = [TranscriptSegment(start=0.0, end=2.0, text="Hola", speaker=None)]
         out = assign_speakers_to_segments(segments, [])
@@ -114,15 +148,28 @@ class TestTokenAndAvailability:
         assert resolve_hf_token() == "hf_test_token"
 
     def test_unavailable_reason_missing_package(self) -> None:
-        with patch("podcast_ctl.engines.diarization.is_diarization_available", return_value=False):
+        with patch(
+            "podcast_ctl.engines.diarization._probe_diarization_import",
+            return_value=("missing", "No module named 'pyannote'"),
+        ):
             reason = diarization_unavailable_reason("hf_token")
             assert reason is not None
-            assert "pyannote-audio" in reason
+            assert "is not installed" in reason
+
+    def test_unavailable_reason_broken_package(self) -> None:
+        with patch(
+            "podcast_ctl.engines.diarization._probe_diarization_import",
+            return_value=("broken", "Could not load libtorchcodec"),
+        ):
+            reason = diarization_unavailable_reason("hf_token")
+            assert reason is not None
+            assert "installed but failed to load" in reason
+            assert "libtorchcodec" in reason
 
     def test_unavailable_reason_missing_token(self, monkeypatch: pytest.MonkeyPatch) -> None:
         for key in ("HF_TOKEN", "HUGGINGFACE_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
             monkeypatch.delenv(key, raising=False)
-        with patch("podcast_ctl.engines.diarization.is_diarization_available", return_value=True):
+        with patch("podcast_ctl.engines.diarization._probe_diarization_import", return_value=("ok", None)):
             reason = diarization_unavailable_reason()
             assert reason is not None
             assert "HF_TOKEN" in reason
@@ -279,7 +326,10 @@ class TestDiarizationAvailabilityProbe:
                 raise RuntimeError("Could not load libtorchcodec")
             return real_import(name, *args, **kwargs)
 
-        monkeypatch.setattr("podcast_ctl.engines.diarization.is_diarization_available", lambda *a, **k: True)
+        monkeypatch.setattr(
+            "podcast_ctl.engines.diarization._probe_diarization_import",
+            lambda *a, **k: ("ok", None),
+        )
         monkeypatch.setattr(builtins, "__import__", fake_import)
         with pytest.raises(EngineUnavailableError, match="failed to load"):
             diarize_audio(tmp_path / "episode.wav", hf_token="hf_test_token")
@@ -306,3 +356,51 @@ class TestDiarizationAvailabilityProbe:
                 await engine.transcribe(ep, diarize=True)
 
         mock_transcribe.assert_not_called()
+
+
+class TestDeviceAndCliGuards:
+    def test_validate_whisper_device_cpu_always_ok(self) -> None:
+        from podcast_ctl.engines.whisper_engine import validate_whisper_device
+
+        assert validate_whisper_device("cpu") is None
+
+    def test_validate_whisper_device_rejects_unknown(self) -> None:
+        from podcast_ctl.engines.whisper_engine import validate_whisper_device
+
+        err = validate_whisper_device("tpu")
+        assert err is not None
+        assert "tpu" in err
+
+    def test_missing_speakers_hint_forced_does_not_loop_force(self) -> None:
+        from podcast_ctl.cli.commands.transcribe import _missing_speakers_hint
+        from podcast_ctl.models.transcript import TranscriptResult
+
+        ep = EpisodeMetadata(show_title="S", episode_title="E", episode_id="1")
+        result = TranscriptResult(metadata=ep, segments=[], tier_used="whisper")
+        hint = _missing_speakers_hint(result, forced=True)
+        assert "no speaker turns" in hint
+        assert "will not add labels" in hint
+
+    def test_cli_invalid_device_exits_2(self) -> None:
+        from typer.testing import CliRunner
+
+        from podcast_ctl.cli.main import app
+
+        runner = CliRunner()
+        res = runner.invoke(app, ["transcribe", "dummy.mp3", "--device", "tpu"])
+        assert res.exit_code == 2
+        assert "Invalid --device" in res.output
+
+    def test_cli_diarize_missing_ffmpeg_exits_2(self) -> None:
+        from typer.testing import CliRunner
+
+        from podcast_ctl.cli.main import app
+
+        runner = CliRunner()
+        with (
+            patch("podcast_ctl.cli.commands.transcribe.diarization_unavailable_reason", return_value=None),
+            patch("podcast_ctl.cli.commands.transcribe.shutil.which", return_value=None),
+        ):
+            res = runner.invoke(app, ["transcribe", "dummy.mp3", "--engine", "whisper", "--diarize"])
+        assert res.exit_code == 2
+        assert "ffmpeg" in res.output
