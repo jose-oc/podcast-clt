@@ -308,6 +308,8 @@ class WhisperTranscriptionEngine(BaseTranscriptionEngine):
         max_speakers = kwargs.get("max_speakers")
         diarize_model = kwargs.get("diarize_model") or DEFAULT_DIARIZATION_MODEL
         hf_token = kwargs.get("hf_token")
+        explicit_device = kwargs.get("device")
+        progress_callback = kwargs.get("progress_callback")
 
         if diarize:
             reason = diarization_unavailable_reason(hf_token)
@@ -397,6 +399,8 @@ class WhisperTranscriptionEngine(BaseTranscriptionEngine):
                         "or re-run without --diarize."
                     )
                 logger.info(f"Diarizing '{episode.episode_title}' with '{diarize_model}'...")
+                if callable(progress_callback):
+                    progress_callback(f"Diarizing '{episode.episode_title}'...")
                 turns = await asyncio.to_thread(
                     diarize_audio,
                     temp_wav_file,
@@ -404,6 +408,7 @@ class WhisperTranscriptionEngine(BaseTranscriptionEngine):
                     min_speakers=min_speakers,
                     max_speakers=max_speakers,
                     hf_token=hf_token,
+                    device=explicit_device,
                 )
                 if words:
                     segments = assign_speakers_to_words(words, turns)

@@ -309,6 +309,13 @@ def transcribe_command(
             help="Optional context/glossary prompt for Whisper (proper nouns, brand names, jargon)",
         ),
     ] = None,
+    device: Annotated[
+        str,
+        typer.Option(
+            "--device",
+            help="Compute device for local Whisper and diarization: 'auto', 'cpu', 'mps', 'cuda'",
+        ),
+    ] = "auto",
     format: Annotated[
         str,
         typer.Option(
@@ -365,6 +372,12 @@ def transcribe_command(
       podcast-ctl transcribe ./episode.mp3 --engine whisper --model-size small
       podcast-ctl transcribe ./interview.m4a --engine whisper --diarize --min-speakers 2
     """
+    device_normalized = device.lower()
+    if device_normalized not in ("auto", "cpu", "mps", "cuda"):
+        console.error(f"Invalid --device '{device}'. Choose from: auto, cpu, mps, cuda.")
+        raise typer.Exit(code=2)
+    explicit_device = None if device_normalized == "auto" else device_normalized
+
     if min_speakers is not None and min_speakers < 1:
         console.error("--min-speakers must be at least 1.")
         raise typer.Exit(code=2)
@@ -518,7 +531,7 @@ def transcribe_command(
                         KnowledgeLearner.learn_cloud_preference(repo, ep.effective_show_id, True)
 
         try:
-            with console.status_spinner(f"Transcribing '{ep.episode_title}'..."):
+            with console.status_spinner(f"Transcribing '{ep.episode_title}'...") as status:
                 result = asyncio.run(
                     dispatcher.transcribe(
                         episode=ep,
@@ -532,6 +545,8 @@ def transcribe_command(
                         max_speakers=max_speakers,
                         diarize_model=diarize_model,
                         initial_prompt=initial_prompt,
+                        device=explicit_device,
+                        progress_callback=status.update,
                     )
                 )
 

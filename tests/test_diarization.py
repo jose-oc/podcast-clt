@@ -231,14 +231,24 @@ class TestWhisperEngineDiarizationWiring:
             patch.object(engine, "_convert_to_wav", new_callable=AsyncMock, side_effect=fake_convert),
             patch("podcast_ctl.engines.whisper_engine.shutil.which", return_value="/usr/bin/ffmpeg"),
             patch.object(engine, "_run_transcription_with_words", return_value=([], mock_words)),
-            patch("podcast_ctl.engines.whisper_engine.diarize_audio", return_value=mock_turns),
+            patch("podcast_ctl.engines.whisper_engine.diarize_audio", return_value=mock_turns) as mock_diarize,
         ):
-            result = await engine.transcribe(ep, diarize=True, min_speakers=2, max_speakers=3)
+            stages: list[str] = []
+            result = await engine.transcribe(
+                ep,
+                diarize=True,
+                min_speakers=2,
+                max_speakers=3,
+                device="cpu",
+                progress_callback=stages.append,
+            )
 
         assert [(s.speaker, s.text) for s in result.segments] == [
             ("SPEAKER_01", "Valentí, ¿qué tal?"),
             ("SPEAKER_02", "Muy bien."),
         ]
+        assert mock_diarize.call_args.kwargs["device"] == "cpu"
+        assert stages == ["Diarizing 'Test Ep'..."]
 
 
 class TestDiarizationAvailabilityProbe:
