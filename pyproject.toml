@@ -34,7 +34,7 @@ whisper = [
 # large). Requires a free Hugging Face account + HF_TOKEN for gated models.
 #   uv sync --extra whisper --extra diarization
 diarization = [
-    "pyannote-audio>=4.0.0",
+    "pyannote-audio>=4.0.0,<5",
     "certifi>=2024.0.0",
 ]
 # Phase 2c (local embeddings) pulls in torch via sentence-transformers, which
