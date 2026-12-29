@@ -108,6 +108,7 @@ uv run podcast-ctl --help
 
 - Gestionado con **uv** — sin configurar entornos a mano
 - Nivel Whisper local opcional: `uv sync --extra whisper`
+- Diarización local opcional: `uv sync --extra whisper --extra diarization` *(necesita `ffmpeg` + `HF_TOKEN`)*
 - Los niveles en cloud usan `GROQ_API_KEY` / `OPENAI_API_KEY`
 
 ---
@@ -192,6 +193,31 @@ podcast-ctl transcribe "Marketing Online" --pick
 <div class="tier t4"><b>Nivel 4 · APIs en cloud</b> — Whisper de Groq / OpenAI. Rápido, con guardarraíles de coste interactivos.</div>
 
 **Gana la fuente más barata y privada — automáticamente.** Las transcripciones se guardan en SQLite, así que nunca pagas dos veces.
+
+---
+
+## Entrevistas: diarización de hablantes en local
+
+```bash
+podcast-ctl transcribe "Marketing Online" -e 2673 \
+  --engine whisper --model-size large-v3-turbo \
+  --diarize --min-speakers 2 --max-speakers 3 \
+  --initial-prompt "Joan Boluda, Valentí Acconcia, boluda.com"
+```
+
+- **Quién habla y cuándo** — `pyannote/speaker-diarization-community-1` sobre `word_timestamps=True` de Whisper
+- **Corte por palabra** para separar intercambios rápidos y cuñas/CTA de una tercera voz
+- **Acelerado por GPU** — `--device auto|cpu|mps|cuda` (en Apple M5: ~4,9× en diarización y ~4× en Whisper frente a CPU)
+- Comprueba `ffmpeg`, el extra y `HF_TOKEN` antes de empezar; avisa si la caché u otro nivel devuelven texto sin etiquetas
+
+<!--
+Guion: los monólogos son fáciles; las entrevistas se convierten en un muro
+de texto sin saber quién habla. --diarize añade etiquetas anónimas
+(SPEAKER_00, SPEAKER_01...) en local, y los exportadores y la KB ya agrupan
+por turno de hablante. En una entrevista de 72 min con una cuña breve de una
+tercera persona, pyannote aisló el anuncio al segundo exacto. --initial-prompt
+ayuda a Whisper con nombres propios y jerga.
+-->
 
 ---
 
