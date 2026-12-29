@@ -51,6 +51,40 @@ class TestSpeakerAssignment:
         assert out[0].speaker == "SPEAKER_01"
         assert out[1].speaker is None
 
+    def test_nearest_turn_fallback_with_nested_turns(self) -> None:
+        """Overlapped speech nests turns, so the nearest turn behind a span is the latest-ending one."""
+        turns = [
+            SpeakerTurn(start=0.0, end=10.0, speaker="SPEAKER_00"),
+            SpeakerTurn(start=5.0, end=14.0, speaker="SPEAKER_01"),
+            SpeakerTurn(start=8.0, end=9.0, speaker="SPEAKER_02"),
+        ]
+        segments = [
+            TranscriptSegment(start=11.0, end=11.5, text="Muy bien"),
+            TranscriptSegment(start=14.2, end=14.5, text="Gracias por venir"),
+            TranscriptSegment(start=16.0, end=16.5, text="Hasta luego"),
+        ]
+
+        out = assign_speakers_to_segments(segments, turns)
+        # 11.0 overlaps the long turn; 14.2 sits 0.2 s after it ends, and the nested 8-9 s turn
+        # comes later in the list but ends 5 s earlier; 16.0 is past every turn.
+        assert [s.speaker for s in out] == ["SPEAKER_01", "SPEAKER_01", None]
+
+    def test_assign_words_keeps_label_after_nested_turn(self) -> None:
+        """Word-level assignment shares the cursor and must not fall back to the nested turn."""
+        turns = [
+            SpeakerTurn(start=0.0, end=10.0, speaker="SPEAKER_00"),
+            SpeakerTurn(start=5.0, end=14.0, speaker="SPEAKER_01"),
+            SpeakerTurn(start=8.0, end=9.0, speaker="SPEAKER_02"),
+        ]
+        words = [
+            TimedWord(start=14.2, end=14.4, word=" Gracias"),
+            TimedWord(start=14.5, end=14.7, word=" por"),
+            TimedWord(start=14.8, end=15.0, word=" venir"),
+        ]
+
+        out = assign_speakers_to_words(words, turns)
+        assert [(s.speaker, s.text) for s in out] == [("SPEAKER_01", "Gracias por venir")]
+
     def test_empty_turns_preserves_segments(self) -> None:
         segments = [TranscriptSegment(start=0.0, end=2.0, text="Hola", speaker=None)]
         out = assign_speakers_to_segments(segments, [])

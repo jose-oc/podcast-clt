@@ -142,40 +142,63 @@ def load_wav_waveform(wav_path: Path) -> dict[str, Any]:
     return {"waveform": waveform, "sample_rate": sample_rate}
 
 
+@dataclass
+class _TurnCursor:
+    """Monotonic position over a turn list, shared by every span of one transcript."""
+
+    turn_idx: int = 0
+    # Latest-ending turn already left behind, i.e. the nearest one behind the next span.
+    before_idx: int = -1
+
+
 def _pick_speaker_with_cursor(
     start: float,
     end: float,
     turns: list[SpeakerTurn],
-    turn_idx: int,
+    cursor: _TurnCursor,
     *,
     nearest_max_gap: float = 1.0,
-) -> tuple[str | None, int]:
+) -> str | None:
     """Pick speaker for ``[start, end]`` using a monotonic cursor over sorted turns.
 
-    Advances ``turn_idx`` past turns that end before ``start`` so scanning a sorted
-    list of words or segments runs in O(N + T) instead of O(N * T).
+    Advances the cursor past turns that end before ``start`` so scanning a sorted list of
+    words or segments runs in O(N + T) instead of O(N * T).
+
+    Turns are sorted by start time and may overlap (a short backchannel inside a longer
+    turn, or overlapped-speech regions), so the nearest turn *behind* a span is the one
+    that ends last, not necessarily the one just before the cursor. The cursor keeps that
+    turn, so the nearest-turn fallback matches a full scan while staying linear.
     """
     n_turns = len(turns)
-    while turn_idx < n_turns and turns[turn_idx].end <= start:
-        turn_idx += 1
+
+    while cursor.turn_idx < n_turns and turns[cursor.turn_idx].end <= start:
+        if cursor.before_idx < 0 or turns[cursor.turn_idx].end >= turns[cursor.before_idx].end:
+            cursor.before_idx = cursor.turn_idx
+        cursor.turn_idx += 1
 
     overlap_by_speaker: dict[str, float] = {}
-    j = turn_idx
+    j = cursor.turn_idx
     while j < n_turns and turns[j].start < end:
         turn = turns[j]
-        overlap = min(end, turn.end) - max(start, turn.start)
-        if overlap > 0:
-            overlap_by_speaker[turn.speaker] = overlap_by_speaker.get(turn.speaker, 0.0) + overlap
+        if turn.end <= start:
+            # A nested turn that already finished is still a candidate for the fallback.
+            if cursor.before_idx < 0 or turn.end >= turns[cursor.before_idx].end:
+                cursor.before_idx = j
+        else:
+            overlap = min(end, turn.end) - max(start, turn.start)
+            if overlap > 0:
+                overlap_by_speaker[turn.speaker] = overlap_by_speaker.get(turn.speaker, 0.0) + overlap
         j += 1
 
     if overlap_by_speaker:
-        return max(overlap_by_speaker.items(), key=lambda item: item[1])[0], turn_idx
+        return max(overlap_by_speaker.items(), key=lambda item: item[1])[0]
 
-    # No direct overlap: check only the immediate neighbor before and after the cursor.
+    # No direct overlap: the nearest turn behind the span and the first one after it.
+    # ``j`` is the first turn starting at or after ``end`` (or ``len(turns)``).
     mid = (start + end) / 2.0
     best_gap = nearest_max_gap
     best_speaker: str | None = None
-    for candidate_idx in (turn_idx - 1, turn_idx):
+    for candidate_idx in (cursor.before_idx, j):
         if 0 <= candidate_idx < n_turns:
             turn = turns[candidate_idx]
             if mid < turn.start:
@@ -187,7 +210,7 @@ def _pick_speaker_with_cursor(
             if gap <= best_gap:
                 best_gap = gap
                 best_speaker = turn.speaker
-    return best_speaker, turn_idx
+    return best_speaker
 
 
 def assign_speakers_to_segments(
@@ -205,13 +228,13 @@ def assign_speakers_to_segments(
         return list(segments)
 
     assigned: list[TranscriptSegment] = []
-    turn_idx = 0
+    cursor = _TurnCursor()
     for seg in segments:
-        speaker, turn_idx = _pick_speaker_with_cursor(
+        speaker = _pick_speaker_with_cursor(
             seg.start,
             seg.end,
             turns,
-            turn_idx,
+            cursor,
             nearest_max_gap=nearest_max_gap,
         )
         assigned.append(seg.model_copy(update={"speaker": speaker}))
@@ -240,7 +263,7 @@ def assign_speakers_to_words(
     cur_start = 0.0
     cur_end = 0.0
     cur_parts: list[str] = []
-    turn_idx = 0
+    cursor = _TurnCursor()
 
     def flush() -> None:
         if not cur_parts:
@@ -261,9 +284,7 @@ def assign_speakers_to_words(
         if not raw_word.strip():
             continue
         if turns:
-            speaker, turn_idx = _pick_speaker_with_cursor(
-                w.start, w.end, turns, turn_idx, nearest_max_gap=nearest_max_gap
-            )
+            speaker = _pick_speaker_with_cursor(w.start, w.end, turns, cursor, nearest_max_gap=nearest_max_gap)
         else:
             speaker = None
         if not cur_parts:
