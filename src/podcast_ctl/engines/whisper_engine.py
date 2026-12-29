@@ -99,6 +99,11 @@ def detect_optimal_device_and_compute_type() -> tuple[str, str]:
     return "cpu", "int8"
 
 
+def default_compute_type_for(device: str) -> str:
+    """Compute type that matches ``device`` when the caller does not choose one."""
+    return "int8" if device == "cpu" else "float16"
+
+
 class WhisperTranscriptionEngine(BaseTranscriptionEngine):
     """Tier 3: Local Whisper engine using faster-whisper (CTranslate2)."""
 
@@ -134,6 +139,26 @@ class WhisperTranscriptionEngine(BaseTranscriptionEngine):
             "faster-whisper is not installed - install it with "
             "'uv sync --extra whisper' (or: pip install 'podcast-ctl[whisper]')"
         )
+
+    def resolve_device_and_compute_type(
+        self,
+        device: str | None = None,
+        compute_type: str | None = None,
+    ) -> tuple[str, str]:
+        """Pick the device/compute pair, keeping the compute type matched to the device used.
+
+        The compute type has to follow the device that will actually run. On Apple Silicon the
+        detector returns ``("mps", "float16")``; before this, an explicit ``--device cpu`` kept
+        ``float16``, which CTranslate2 runs as ``float32`` on the CPU, losing the int8 path.
+        """
+        detected_device, detected_compute = detect_optimal_device_and_compute_type()
+        resolved_device = device or self._custom_device or detected_device
+        resolved_compute = compute_type or self._custom_compute_type
+        if resolved_compute is not None:
+            return resolved_device, resolved_compute
+        if resolved_device == detected_device:
+            return resolved_device, detected_compute
+        return resolved_device, default_compute_type_for(resolved_device)
 
     def get_model(self, model_size: str, device: str, compute_type: str) -> Any:
         """Load or retrieve cached WhisperModel instance."""
@@ -325,9 +350,10 @@ class WhisperTranscriptionEngine(BaseTranscriptionEngine):
             )
 
         # Device & compute type resolution
-        detected_device, detected_compute = detect_optimal_device_and_compute_type()
-        device = kwargs.get("device") or self._custom_device or detected_device
-        compute_type = kwargs.get("compute_type") or self._custom_compute_type or detected_compute
+        device, compute_type = self.resolve_device_and_compute_type(
+            kwargs.get("device"),
+            kwargs.get("compute_type"),
+        )
         model_size = kwargs.get("model_size") or self.default_model_size
         language = kwargs.get("language")
         beam_size = kwargs.get("beam_size", 5)
