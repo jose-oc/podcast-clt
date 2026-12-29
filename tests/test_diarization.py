@@ -178,6 +178,7 @@ class TestWhisperEngineDiarizationWiring:
             patch.object(engine, "is_available", return_value=True),
             patch("podcast_ctl.engines.whisper_engine.diarization_unavailable_reason", return_value=None),
             patch.object(engine, "_convert_to_wav", new_callable=AsyncMock, side_effect=fake_convert),
+            patch("podcast_ctl.engines.whisper_engine.shutil.which", return_value="/usr/bin/ffmpeg"),
             patch.object(
                 engine,
                 "_run_transcription_with_words",
@@ -228,6 +229,7 @@ class TestWhisperEngineDiarizationWiring:
             patch.object(engine, "is_available", return_value=True),
             patch("podcast_ctl.engines.whisper_engine.diarization_unavailable_reason", return_value=None),
             patch.object(engine, "_convert_to_wav", new_callable=AsyncMock, side_effect=fake_convert),
+            patch("podcast_ctl.engines.whisper_engine.shutil.which", return_value="/usr/bin/ffmpeg"),
             patch.object(engine, "_run_transcription_with_words", return_value=([], mock_words)),
             patch("podcast_ctl.engines.whisper_engine.diarize_audio", return_value=mock_turns),
         ):
