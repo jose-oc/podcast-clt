@@ -78,6 +78,7 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 markers = [
     "integration: tests that hit real external services (feeds, YouTube, search APIs). They skip on transient network errors or provider IP blocks instead of failing.",
+    "mps: local-only tests that run real pyannote speaker diarization on Apple Silicon MPS. Excluded from GitHub Actions CI; run manually when changing diarization code or upgrading ML dependencies (torch, torchaudio, scikit-learn, pyannote-audio, av, faster-whisper).",
 ]
 
 [tool.ruff]

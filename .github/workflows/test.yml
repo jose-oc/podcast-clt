@@ -75,7 +75,7 @@ jobs:
         run: uv sync --locked --all-extras --all-groups --python ${{ matrix.python-version }}
 
       - name: Run unit test suite
-        run: uv run --python ${{ matrix.python-version }} pytest -v -m "not integration"
+        run: uv run --python ${{ matrix.python-version }} pytest -v -m "not integration and not mps"
 
   integration:
     name: Integration tests (real feeds & YouTube)
