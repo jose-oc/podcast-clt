@@ -136,6 +136,29 @@ spent. Finished transcripts are cached in SQLite, so work is never paid twice.
 - **Nothing here talks to an AI provider.** Retrieval is deterministic; the
   choice of model happens entirely outside this tool.
 
+## Verification & local MPS diarization test
+
+Unit tests (`pytest -m "not integration and not mps"`) mock `torch` and
+`pyannote.audio`, and GitHub Actions runs on Linux CPU without `HF_TOKEN`.
+They cannot catch real Apple Silicon MPS or native dependency regressions.
+
+Whenever you change `src/podcast_ctl/engines/diarization.py`, its integration
+in `transcribe.py` / `whisper_engine.py`, or upgrade ML dependencies
+(`torch`, `torchaudio`, `scikit-learn`, `pyannote-audio`, `av`,
+`faster-whisper`), run the local MPS diarization test before merging:
+
+```bash
+mise exec -- uv run --locked pytest -v -m mps
+```
+
+- Uses `tests/fixtures/diarization_aba.ogg` (short synthetic A → B → A clip;
+  decoded to a temp 16 kHz mono WAV via `ffmpeg`).
+- Verifies execution on `mps` and checks permutation-independent invariants
+  (2 speakers, sorted/in-bounds turns, A1 == A2 != B1).
+- Auto-skips cleanly if `pyannote-audio`, `HF_TOKEN`, `ffmpeg`, or MPS is
+  unavailable. Always invoke via `mise exec --` so `HF_TOKEN` from
+  `mise.local.toml` is loaded.
+
 ## Provider independence
 
 Hard requirement of the project: the KB is not coupled to any AI provider.
